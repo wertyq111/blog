@@ -20,7 +20,8 @@ class WorkDoc extends BaseModel
         'status',
         'priority',
         'source',
-        'is_pin'
+        'is_pin',
+        'is_public',
     ];
 
     protected $requestFilters = [
@@ -28,6 +29,7 @@ class WorkDoc extends BaseModel
         'status' => ['column' => 'status', 'filterType' => 'exact'],
         'template_type' => ['column' => 'template_type', 'filterType' => 'exact'],
         'is_pin' => ['column' => 'is_pin', 'filterType' => 'exact'],
+        'is_public' => ['column' => 'is_public', 'filterType' => 'exact'],
         'priority' => ['column' => 'priority', 'filterType' => 'exact'],
     ];
 

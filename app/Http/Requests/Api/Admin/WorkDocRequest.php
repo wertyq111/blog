@@ -11,7 +11,7 @@ class WorkDocRequest extends FormRequest
      *
      * @return array
      * @author zhouxufeng <zxf@netsun.com>
-     * @date 2026/5/26
+     * @date 2026/12/11
      */
     public function rules(): array
     {
@@ -21,6 +21,7 @@ class WorkDocRequest extends FormRequest
                 'status' => ['nullable', 'integer', 'in:0,1'],
                 'template_type' => ['nullable', 'string', 'max:50'],
                 'is_pin' => ['nullable', 'integer', 'in:0,1'],
+                'is_public' => ['nullable', 'integer', 'in:0,1'],
                 'priority' => ['nullable', 'integer', 'min:0'],
                 'keyword' => ['nullable', 'string', 'max:255'],
                 'content' => ['nullable', 'string', 'max:255'],
@@ -30,6 +31,7 @@ class WorkDocRequest extends FormRequest
                 'filter.status' => ['nullable', 'integer', 'in:0,1'],
                 'filter.template_type' => ['nullable', 'string', 'max:50'],
                 'filter.is_pin' => ['nullable', 'integer', 'in:0,1'],
+                'filter.is_public' => ['nullable', 'integer', 'in:0,1'],
                 'filter.priority' => ['nullable', 'integer', 'min:0'],
             ]),
             'add', 'edit' => [
@@ -43,6 +45,10 @@ class WorkDocRequest extends FormRequest
                 'priority' => ['nullable', 'integer', 'min:0'],
                 'source' => ['nullable', 'string', 'max:255'],
                 'is_pin' => ['nullable', 'integer', 'in:0,1'],
+                'is_public' => ['nullable', 'integer', 'in:0,1'],
+            ],
+            'updatePublic' => [
+                'is_public' => ['required', 'integer', 'in:0,1'],
             ],
             default => [],
         };
@@ -53,7 +59,7 @@ class WorkDocRequest extends FormRequest
      *
      * @return array
      * @author zhouxufeng <zxf@netsun.com>
-     * @date 2026/5/26
+     * @date 2026/12/11
      */
     public function attributes(): array
     {
@@ -67,6 +73,7 @@ class WorkDocRequest extends FormRequest
             'priority' => '优先级',
             'source' => '来源',
             'is_pin' => '是否置顶',
+            'is_public' => '是否公开',
             'keyword' => '关键词',
         ]);
     }

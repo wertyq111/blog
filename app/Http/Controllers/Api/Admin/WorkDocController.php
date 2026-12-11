@@ -69,7 +69,7 @@ class WorkDocController extends Controller
      * @param WorkDoc $workDoc
      * @return \App\Http\Resources\BaseResource
      * @author zhouxufeng <zxf@netsun.com>
-     * @date 2026/5/26
+     * @date 2026/12/11
      */
     public function add(WorkDocRequest $request, WorkDoc $workDoc)
     {
@@ -78,6 +78,7 @@ class WorkDocController extends Controller
         $workDoc->fill($data);
         $workDoc->edit();
 
+        $workDoc->refresh();
         $workDoc->load('category');
 
         return $this->resource($workDoc);
@@ -100,6 +101,23 @@ class WorkDocController extends Controller
         $workDoc->edit();
 
         $workDoc->load('category');
+
+        return $this->resource($workDoc);
+    }
+
+    /**
+     * 修改文档公开状态
+     *
+     * @param WorkDoc $workDoc
+     * @param WorkDocRequest $request
+     * @return \App\Http\Resources\BaseResource
+     * @author zhouxufeng <zxf@netsun.com>
+     * @date 2026/12/11
+     */
+    public function updatePublic(WorkDoc $workDoc, WorkDocRequest $request)
+    {
+        $workDoc->is_public = (int) $request->input('is_public');
+        $workDoc->edit();
 
         return $this->resource($workDoc);
     }

@@ -38,6 +38,7 @@ use App\Http\Controllers\Api\Admin\DashboardController;
 use App\Http\Controllers\Api\Web\ArticlesController;
 use App\Http\Controllers\Api\Web\CategoriesController;
 use App\Http\Controllers\Api\Web\LabelsController;
+use App\Http\Controllers\Api\Web\PublicWorkDocController;
 use App\Http\Controllers\Api\Tobacco\TobaccoSupplyController;
 use App\Http\Controllers\Api\Tobacco\TobaccoCustomerController;
 use App\Http\Controllers\Api\Tobacco\TobaccoOrderController;
@@ -133,6 +134,17 @@ Route::name('api')->group(function () {
     //Route::middleware('throttle:'. config('api.rate_limits.access'))->group(function () {
     // 天气信息
     Route::get('weather', [WeatherController::class, 'index'])->name('weather.index');
+
+    // 公开开发文档接口（匿名可访问，跳过 After 包装以保留 HTTP 404 状态码与白名单信封）
+    Route::controller(PublicWorkDocController::class)
+        ->prefix('public/docs')
+        ->name('public.docs.')
+        ->withoutMiddleware('after')
+        ->group(function () {
+            Route::get('tree', 'tree')->name('tree');
+            Route::get('{id}/export', 'export')->whereNumber('id')->name('export');
+            Route::get('{id}', 'info')->whereNumber('id')->name('info');
+        });
 
     // 后台功能组 - 登录后才能访问的接口 - 验证 token 后会刷新 token 前端需要从响应 Header 中找到新的 token 进行替换
     Route::middleware('auth:api')->middleware('refresh.token')->group(function () {
@@ -486,6 +498,8 @@ Route::name('api')->group(function () {
                 Route::get('{workDoc}', 'info')->name('info');
                 // 添加牛马文档
                 Route::post('add', 'add')->name('add');
+                // 修改牛马文档公开状态（须排在通配 {workDoc} 之前）
+                Route::post('public/{workDoc}', 'updatePublic')->name('update-public');
                 // 修改牛马文档
                 Route::post('{workDoc}', 'edit')->name('edit');
                 // 删除牛马文档
