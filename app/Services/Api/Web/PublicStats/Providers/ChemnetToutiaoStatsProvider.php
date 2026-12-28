@@ -46,9 +46,10 @@ class ChemnetToutiaoStatsProvider implements StatsBoardProviderInterface
     {
         return [
             'key' => self::KEY,
-            'title' => '化工头条',
+            'group_key' => self::KEY,
+            'group_title' => '化工头条',
+            'title' => '每日资讯量统计',
             'subtitle' => '化工头条每日资讯量统计（中文总量 / 中文 API 量 / 英文总量）',
-            'category' => '资讯采集',
             'default_days' => 30,
             'supported_days' => [7, 30, 90],
             'default_status' => 'all',
@@ -135,6 +136,8 @@ class ChemnetToutiaoStatsProvider implements StatsBoardProviderInterface
 
         return [
             'board' => self::KEY,
+            'group_key' => $meta['group_key'],
+            'group_title' => $meta['group_title'],
             'title' => $meta['title'],
             'subtitle' => $meta['subtitle'],
             'days' => $days,
