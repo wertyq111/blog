@@ -155,7 +155,7 @@ class ChemnetToutiaoGatewayClient
                 ->post($notifyUrl, $requestBody);
         } catch (ConnectionException $exception) {
             throw new PublicStatsUpstreamException(
-                '化工头条统计接口连接失败：' . $exception->getMessage(),
+                "化工头条统计接口（lang={$lang}）连接失败：" . $exception->getMessage(),
                 0,
                 $exception
             );
@@ -163,20 +163,20 @@ class ChemnetToutiaoGatewayClient
 
         if (! $response->successful()) {
             throw new PublicStatsUpstreamException(
-                "化工头条统计接口请求失败（HTTP {$response->status()}）"
+                "化工头条统计接口（lang={$lang}）请求失败（HTTP {$response->status()}）"
             );
         }
 
         $decoded = $response->json();
         if (! is_array($decoded) || ! array_key_exists('code', $decoded)) {
-            throw new PublicStatsUpstreamException('化工头条统计接口返回格式异常');
+            throw new PublicStatsUpstreamException("化工头条统计接口（lang={$lang}）返回格式异常");
         }
 
         if ((int) $decoded['code'] !== 0) {
             $upstreamMsg = trim((string) ($decoded['msg'] ?? ''));
             $errorText = $upstreamMsg !== ''
-                ? "化工头条统计接口异常：{$upstreamMsg}"
-                : "化工头条统计接口返回错误码：{$decoded['code']}";
+                ? "化工头条统计接口（lang={$lang}）异常：{$upstreamMsg}"
+                : "化工头条统计接口（lang={$lang}）返回错误码：{$decoded['code']}";
 
             throw new PublicStatsUpstreamException($errorText);
         }
@@ -188,7 +188,7 @@ class ChemnetToutiaoGatewayClient
             || ! is_array($responseData['summary'])
             || ! is_array($responseData['series'])
         ) {
-            throw new PublicStatsUpstreamException('化工头条统计接口返回数据结构缺失');
+            throw new PublicStatsUpstreamException("化工头条统计接口（lang={$lang}）返回数据结构缺失");
         }
 
         return $responseData;

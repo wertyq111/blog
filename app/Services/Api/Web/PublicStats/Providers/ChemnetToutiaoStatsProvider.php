@@ -47,7 +47,7 @@ class ChemnetToutiaoStatsProvider implements StatsBoardProviderInterface
         return [
             'key' => self::KEY,
             'title' => '化工头条',
-            'subtitle' => '每日总资讯量与 API 接入资讯量趋势统计',
+            'subtitle' => '化工头条每日资讯量统计（中文总量 / 中文 API 量 / 英文总量）',
             'category' => '资讯采集',
             'default_days' => 30,
             'supported_days' => [7, 30, 90],
@@ -60,7 +60,7 @@ class ChemnetToutiaoStatsProvider implements StatsBoardProviderInterface
     }
 
     /**
-     * 查询化工头条指定跨度与状态口径的每日资讯统计。
+     * 查询化工头条指定跨度与状态口径的中英文每日资讯统计（中文总量 / 中文 API 量 / 英文总量）。
      *
      * @param int $days
      * @param string $status
@@ -75,40 +75,60 @@ class ChemnetToutiaoStatsProvider implements StatsBoardProviderInterface
         $startDate = $now->copy()->subDays($days - 1)->format('Y-m-d');
         $downstreamStatus = $status === 'active' ? 1 : null;
 
-        $upstreamData = $this->gatewayClient->fetchDailyCounts(
+        $cnUpstream = $this->gatewayClient->fetchDailyCounts(
             $startDate,
             $endDate,
             $downstreamStatus,
             1,
         );
+        $enUpstream = $this->gatewayClient->fetchDailyCounts(
+            $startDate,
+            $endDate,
+            $downstreamStatus,
+            2,
+        );
 
-        $series = array_values(array_map(static function (array $row): array {
-            $totalCount = (int) ($row['total_count'] ?? 0);
-            $apiCount = (int) ($row['api_count'] ?? 0);
-            $apiRatio = $totalCount > 0 ? round(($apiCount / $totalCount) * 100, 2) : 0.0;
+        $enCountByDate = [];
+        foreach ($enUpstream['series'] as $enRow) {
+            $rowDate = (string) ($enRow['date'] ?? '');
+            if ($rowDate !== '') {
+                $enCountByDate[$rowDate] = (int) ($enRow['total_count'] ?? 0);
+            }
+        }
+
+        $series = array_values(array_map(static function (array $cnRow) use ($enCountByDate): array {
+            $rowDate = (string) ($cnRow['date'] ?? '');
+            $cnTotalCount = (int) ($cnRow['total_count'] ?? 0);
+            $cnApiCount = (int) ($cnRow['api_count'] ?? 0);
+            $enTotalCount = $enCountByDate[$rowDate] ?? 0;
+            $cnApiRatio = $cnTotalCount > 0 ? round(($cnApiCount / $cnTotalCount) * 100, 2) : 0.0;
 
             return [
-                'date' => (string) ($row['date'] ?? ''),
-                'total_count' => $totalCount,
-                'api_count' => $apiCount,
-                'api_ratio' => $apiRatio,
+                'date' => $rowDate,
+                'cn_total_count' => $cnTotalCount,
+                'cn_api_count' => $cnApiCount,
+                'en_total_count' => $enTotalCount,
+                'cn_api_ratio' => $cnApiRatio,
             ];
-        }, $upstreamData['series']));
+        }, $cnUpstream['series']));
 
-        $upstreamSummary = $upstreamData['summary'];
-        $summaryDays = (int) ($upstreamSummary['days'] ?? count($series));
+        $cnSummary = $cnUpstream['summary'];
+        $enSummary = $enUpstream['summary'];
+        $summaryDays = (int) ($cnSummary['days'] ?? count($series));
         $effectiveDays = $summaryDays > 0 ? $summaryDays : $days;
-        $totalSum = (int) ($upstreamSummary['total_sum'] ?? 0);
-        $apiSum = (int) ($upstreamSummary['api_sum'] ?? 0);
-        $apiRatio = array_key_exists('api_ratio', $upstreamSummary)
-            ? round((float) $upstreamSummary['api_ratio'], 2)
-            : ($totalSum > 0 ? round(($apiSum / $totalSum) * 100, 2) : 0.0);
+        $cnTotalSum = (int) ($cnSummary['total_sum'] ?? 0);
+        $cnApiSum = (int) ($cnSummary['api_sum'] ?? 0);
+        $enTotalSum = (int) ($enSummary['total_sum'] ?? array_sum(array_column($series, 'en_total_count')));
+        $cnApiRatio = array_key_exists('api_ratio', $cnSummary)
+            ? round((float) $cnSummary['api_ratio'], 2)
+            : ($cnTotalSum > 0 ? round(($cnApiSum / $cnTotalSum) * 100, 2) : 0.0);
 
         $latestRow = ! empty($series) ? $series[count($series) - 1] : [
-            'date' => (string) ($upstreamData['end_date'] ?? $endDate),
-            'total_count' => 0,
-            'api_count' => 0,
-            'api_ratio' => 0.0,
+            'date' => (string) ($cnUpstream['end_date'] ?? $endDate),
+            'cn_total_count' => 0,
+            'cn_api_count' => 0,
+            'en_total_count' => 0,
+            'cn_api_ratio' => 0.0,
         ];
 
         $meta = $this->meta();
@@ -119,16 +139,18 @@ class ChemnetToutiaoStatsProvider implements StatsBoardProviderInterface
             'subtitle' => $meta['subtitle'],
             'days' => $days,
             'status' => $status,
-            'start_date' => (string) ($upstreamData['start_date'] ?? $startDate),
-            'end_date' => (string) ($upstreamData['end_date'] ?? $endDate),
+            'start_date' => (string) ($cnUpstream['start_date'] ?? $startDate),
+            'end_date' => (string) ($cnUpstream['end_date'] ?? $endDate),
             'updated_at' => $now->format('Y-m-d H:i:s'),
             'summary' => [
                 'days' => $effectiveDays,
-                'total_sum' => $totalSum,
-                'api_sum' => $apiSum,
-                'api_ratio' => $apiRatio,
-                'daily_avg_total' => round($totalSum / $effectiveDays, 2),
-                'daily_avg_api' => round($apiSum / $effectiveDays, 2),
+                'cn_total_sum' => $cnTotalSum,
+                'cn_api_sum' => $cnApiSum,
+                'en_total_sum' => $enTotalSum,
+                'cn_api_ratio' => $cnApiRatio,
+                'daily_avg_cn_total' => round($cnTotalSum / $effectiveDays, 2),
+                'daily_avg_cn_api' => round($cnApiSum / $effectiveDays, 2),
+                'daily_avg_en_total' => round($enTotalSum / $effectiveDays, 2),
                 'latest_day' => $latestRow,
             ],
             'series' => $series,
