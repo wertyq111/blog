@@ -38,6 +38,7 @@ use App\Http\Controllers\Api\Admin\DashboardController;
 use App\Http\Controllers\Api\Web\ArticlesController;
 use App\Http\Controllers\Api\Web\CategoriesController;
 use App\Http\Controllers\Api\Web\LabelsController;
+use App\Http\Controllers\Api\Web\PublicStatsController;
 use App\Http\Controllers\Api\Web\PublicWorkDocController;
 use App\Http\Controllers\Api\Tobacco\TobaccoSupplyController;
 use App\Http\Controllers\Api\Tobacco\TobaccoCustomerController;
@@ -144,6 +145,16 @@ Route::name('api')->group(function () {
             Route::get('tree', 'tree')->name('tree');
             Route::get('{id}/export', 'export')->whereNumber('id')->name('export');
             Route::get('{id}', 'info')->whereNumber('id')->name('info');
+        });
+
+    // 公开数据统计接口（匿名可访问，跳过 After 包装以保留 HTTP 404/502 状态码与白名单信封）
+    Route::controller(PublicStatsController::class)
+        ->prefix('public/stats')
+        ->name('public.stats.')
+        ->withoutMiddleware('after')
+        ->group(function () {
+            Route::get('boards', 'boards')->name('boards');
+            Route::get('{board}', 'show')->where('board', '[a-z0-9-]+')->name('show');
         });
 
     // 后台功能组 - 登录后才能访问的接口 - 验证 token 后会刷新 token 前端需要从响应 Header 中找到新的 token 进行替换
