@@ -77,7 +77,7 @@ class PublicStatsService
         }
 
         $endDate = Carbon::now('Asia/Shanghai')->format('Y-m-d');
-        $cacheKey = "public_stats:v2:{$board}:days:{$days}:status:{$status}:date:{$endDate}";
+        $cacheKey = "public_stats:v3:{$board}:days:{$days}:status:{$status}:date:{$endDate}";
         $ttl = max(0, (int) config('public-stats.cache_ttl', 300));
 
         if ($ttl === 0) {

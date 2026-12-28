@@ -2,6 +2,7 @@
 
 namespace App\Services\Api\Web\PublicStats\Providers;
 
+use App\Exceptions\PublicStatsUpstreamException;
 use App\Services\Api\Web\PublicStats\ChemnetToutiaoGatewayClient;
 use App\Services\Api\Web\PublicStats\StatsBoardProviderInterface;
 use Carbon\Carbon;
@@ -49,7 +50,7 @@ class ChemnetToutiaoStatsProvider implements StatsBoardProviderInterface
             'group_key' => self::KEY,
             'group_title' => '化工头条',
             'title' => '每日资讯量统计',
-            'subtitle' => '化工头条每日资讯量统计（中文总量 / 中文 API 量 / 英文总量）',
+            'subtitle' => '化工头条每日资讯量统计（中文人工 / 中文 API / 中文生意社 / 英文）',
             'default_days' => 30,
             'supported_days' => [7, 30, 90],
             'default_status' => 'all',
@@ -61,7 +62,7 @@ class ChemnetToutiaoStatsProvider implements StatsBoardProviderInterface
     }
 
     /**
-     * 查询化工头条指定跨度与状态口径的中英文每日资讯统计（中文总量 / 中文 API 量 / 英文总量）。
+     * 查询化工头条指定跨度与状态口径的 v3 四曲线每日资讯统计（中文人工 / 中文 API / 中文生意社 / 英文）。
      *
      * @param int $days
      * @param string $status
@@ -82,6 +83,8 @@ class ChemnetToutiaoStatsProvider implements StatsBoardProviderInterface
             $downstreamStatus,
             1,
         );
+        $this->assertCnFourCurveContract($cnUpstream);
+
         $enUpstream = $this->gatewayClient->fetchDailyCounts(
             $startDate,
             $endDate,
@@ -91,6 +94,9 @@ class ChemnetToutiaoStatsProvider implements StatsBoardProviderInterface
 
         $enCountByDate = [];
         foreach ($enUpstream['series'] as $enRow) {
+            if (! is_array($enRow)) {
+                continue;
+            }
             $rowDate = (string) ($enRow['date'] ?? '');
             if ($rowDate !== '') {
                 $enCountByDate[$rowDate] = (int) ($enRow['total_count'] ?? 0);
@@ -99,17 +105,13 @@ class ChemnetToutiaoStatsProvider implements StatsBoardProviderInterface
 
         $series = array_values(array_map(static function (array $cnRow) use ($enCountByDate): array {
             $rowDate = (string) ($cnRow['date'] ?? '');
-            $cnTotalCount = (int) ($cnRow['total_count'] ?? 0);
-            $cnApiCount = (int) ($cnRow['api_count'] ?? 0);
-            $enTotalCount = $enCountByDate[$rowDate] ?? 0;
-            $cnApiRatio = $cnTotalCount > 0 ? round(($cnApiCount / $cnTotalCount) * 100, 2) : 0.0;
 
             return [
                 'date' => $rowDate,
-                'cn_total_count' => $cnTotalCount,
-                'cn_api_count' => $cnApiCount,
-                'en_total_count' => $enTotalCount,
-                'cn_api_ratio' => $cnApiRatio,
+                'cn_manual_count' => (int) $cnRow['manual_count'],
+                'cn_api_count' => (int) $cnRow['api_count'],
+                'cn_sunsirs_count' => (int) $cnRow['sunsirs_count'],
+                'en_count' => $enCountByDate[$rowDate] ?? 0,
             ];
         }, $cnUpstream['series']));
 
@@ -117,19 +119,22 @@ class ChemnetToutiaoStatsProvider implements StatsBoardProviderInterface
         $enSummary = $enUpstream['summary'];
         $summaryDays = (int) ($cnSummary['days'] ?? count($series));
         $effectiveDays = $summaryDays > 0 ? $summaryDays : $days;
-        $cnTotalSum = (int) ($cnSummary['total_sum'] ?? 0);
-        $cnApiSum = (int) ($cnSummary['api_sum'] ?? 0);
-        $enTotalSum = (int) ($enSummary['total_sum'] ?? array_sum(array_column($series, 'en_total_count')));
-        $cnApiRatio = array_key_exists('api_ratio', $cnSummary)
-            ? round((float) $cnSummary['api_ratio'], 2)
-            : ($cnTotalSum > 0 ? round(($cnApiSum / $cnTotalSum) * 100, 2) : 0.0);
+
+        $cnManualSum = (int) $cnSummary['manual_sum'];
+        $cnApiSum = (int) $cnSummary['api_sum'];
+        $cnSunsirsSum = (int) $cnSummary['sunsirs_sum'];
+        $enSum = array_key_exists('total_sum', $enSummary)
+            ? (int) $enSummary['total_sum']
+            : array_sum(array_column($series, 'en_count'));
+
+        $fourCurveTotal = $cnManualSum + $cnApiSum + $cnSunsirsSum + $enSum;
 
         $latestRow = ! empty($series) ? $series[count($series) - 1] : [
             'date' => (string) ($cnUpstream['end_date'] ?? $endDate),
-            'cn_total_count' => 0,
+            'cn_manual_count' => 0,
             'cn_api_count' => 0,
-            'en_total_count' => 0,
-            'cn_api_ratio' => 0.0,
+            'cn_sunsirs_count' => 0,
+            'en_count' => 0,
         ];
 
         $meta = $this->meta();
@@ -147,16 +152,75 @@ class ChemnetToutiaoStatsProvider implements StatsBoardProviderInterface
             'updated_at' => $now->format('Y-m-d H:i:s'),
             'summary' => [
                 'days' => $effectiveDays,
-                'cn_total_sum' => $cnTotalSum,
+                'total_sum' => $fourCurveTotal,
+                'cn_manual_sum' => $cnManualSum,
                 'cn_api_sum' => $cnApiSum,
-                'en_total_sum' => $enTotalSum,
-                'cn_api_ratio' => $cnApiRatio,
-                'daily_avg_cn_total' => round($cnTotalSum / $effectiveDays, 2),
+                'cn_sunsirs_sum' => $cnSunsirsSum,
+                'en_sum' => $enSum,
+                'cn_manual_ratio' => $this->calculateRatio($cnManualSum, $fourCurveTotal),
+                'cn_api_ratio' => $this->calculateRatio($cnApiSum, $fourCurveTotal),
+                'cn_sunsirs_ratio' => $this->calculateRatio($cnSunsirsSum, $fourCurveTotal),
+                'en_ratio' => $this->calculateRatio($enSum, $fourCurveTotal),
+                'daily_avg_cn_manual' => round($cnManualSum / $effectiveDays, 2),
                 'daily_avg_cn_api' => round($cnApiSum / $effectiveDays, 2),
-                'daily_avg_en_total' => round($enTotalSum / $effectiveDays, 2),
+                'daily_avg_cn_sunsirs' => round($cnSunsirsSum / $effectiveDays, 2),
+                'daily_avg_en' => round($enSum / $effectiveDays, 2),
                 'latest_day' => $latestRow,
             ],
             'series' => $series,
         ];
+    }
+
+    /**
+     * 严格校验中文下游响应是否包含四曲线必需字段，缺失时直接抛 502 异常避免静默填 0 缓存。
+     *
+     * @param array $cnUpstream
+     * @return void
+     * @author zhouxufeng <zxf@netsun.com>
+     * @date 2026/12/28
+     */
+    private function assertCnFourCurveContract(array $cnUpstream): void
+    {
+        $summary = $cnUpstream['summary'] ?? null;
+        $series = $cnUpstream['series'] ?? null;
+
+        if (
+            ! is_array($summary)
+            || ! is_array($series)
+            || ! array_key_exists('manual_sum', $summary)
+            || ! array_key_exists('api_sum', $summary)
+            || ! array_key_exists('sunsirs_sum', $summary)
+        ) {
+            throw new PublicStatsUpstreamException('化工头条统计接口缺少四曲线明细字段，请确认下游已升级');
+        }
+
+        foreach ($series as $row) {
+            if (
+                ! is_array($row)
+                || ! array_key_exists('manual_count', $row)
+                || ! array_key_exists('api_count', $row)
+                || ! array_key_exists('sunsirs_count', $row)
+            ) {
+                throw new PublicStatsUpstreamException('化工头条统计接口缺少四曲线明细字段，请确认下游已升级');
+            }
+        }
+    }
+
+    /**
+     * 计算单项占四曲线总和的百分比并保留两位小数，分母为 0 时返回 0.0。
+     *
+     * @param int $part
+     * @param int $total
+     * @return float
+     * @author zhouxufeng <zxf@netsun.com>
+     * @date 2026/12/28
+     */
+    private function calculateRatio(int $part, int $total): float
+    {
+        if ($total <= 0) {
+            return 0.0;
+        }
+
+        return round(($part / $total) * 100, 2);
     }
 }
