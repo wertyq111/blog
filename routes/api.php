@@ -32,12 +32,14 @@ use App\Http\Controllers\Api\Admin\TodoItemController;
 use App\Http\Controllers\Api\Admin\PomoTaskController;
 use App\Http\Controllers\Api\Admin\PomoSettingController;
 use App\Http\Controllers\Api\Admin\PomoStatsController;
+use App\Http\Controllers\Api\Admin\LeadRadarController;
 use App\Http\Controllers\Api\Admin\ProductImageExtractorController;
 use App\Models\Admin\PomoTask;
 use App\Http\Controllers\Api\Admin\DashboardController;
 use App\Http\Controllers\Api\Web\ArticlesController;
 use App\Http\Controllers\Api\Web\CategoriesController;
 use App\Http\Controllers\Api\Web\LabelsController;
+use App\Http\Controllers\Api\Web\PublicRadarController;
 use App\Http\Controllers\Api\Web\PublicStatsController;
 use App\Http\Controllers\Api\Web\PublicWorkDocController;
 use App\Http\Controllers\Api\Tobacco\TobaccoSupplyController;
@@ -155,6 +157,16 @@ Route::name('api')->group(function () {
         ->group(function () {
             Route::get('boards', 'boards')->name('boards');
             Route::get('{board}', 'show')->where('board', '[a-z0-9-]+')->name('show');
+        });
+
+    // 公开获客雷达接口（匿名纯只读，跳过 After 包装以保留 HTTP 404 状态码与白名单信封）
+    Route::controller(PublicRadarController::class)
+        ->prefix('public/radar')
+        ->name('public.radar.')
+        ->withoutMiddleware('after')
+        ->group(function () {
+            Route::get('sources', 'sources')->name('sources');
+            Route::get('{source}', 'show')->where('source', '[a-z0-9-]+')->name('show');
         });
 
     // 后台功能组 - 登录后才能访问的接口 - 验证 token 后会刷新 token 前端需要从响应 Header 中找到新的 token 进行替换
@@ -785,6 +797,18 @@ Route::name('api')->group(function () {
         // 订货检查模型
         Route::get('tobacco-order-inspect/index', [TobaccoOrderInspectController::class, 'index'])->name('tobacco-order-inspect.index');
         /** 烟草接口结束 */
+
+        /** 获客雷达接口开始 */
+        Route::controller(LeadRadarController::class)
+            ->prefix('radar')
+            ->name('radar.')
+            ->group(function () {
+                // 批量幂等同步批次、企业线索与待核实候选池
+                Route::post('sync', 'add')->name('add');
+                // 更新单家企业权威外呼状态
+                Route::put('companies/{id}', 'edit')->whereNumber('id')->name('edit');
+            });
+        /** 获客雷达接口结束 */
     });
     //});
 
