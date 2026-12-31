@@ -389,6 +389,58 @@ it('空载荷调用 verify 与 edit/update 账户接口时向 113 发送 JSON �
     });
 });
 
+it('用量查询接口兼容查询串布尔字符串 include_entries=true/false 并继续拦截非法值', function () {
+    $usageUser = radarAccountCreateUser('usage_bool_user', 'operator', ['radar:usage']);
+
+    Http::fake([
+        'http://scout-113.test:3090/v1/usage*' => Http::response([
+            'summary' => ['total_requests' => 16, 'total_tokens' => 2757],
+            'by_provider' => [],
+            'by_owner' => [],
+            'by_account' => [],
+            'by_task' => [],
+            'daily_limits' => ['allowed' => true],
+            'entries' => [
+                [
+                    'usage_id' => 'usg-bool-001',
+                    'provider' => 'siliconflow',
+                    'owner_type' => 'personal',
+                    'stage' => 'parse',
+                    'model' => 'deepseek-ai/DeepSeek-V4.1-Flash',
+                    'request_count' => 1,
+                    'input_tokens' => 1052,
+                    'output_tokens' => 71,
+                    'status' => 'ok',
+                    'reconciliation_status' => 'confirmed',
+                    'created_at' => '2026-12-31T16:16:37Z',
+                ],
+            ],
+        ], 200),
+    ]);
+
+    $this->withHeader('Authorization', 'Bearer ' . auth('api')->login($usageUser))
+        ->getJson('/api/radar-admin/usage?limit=200&include_entries=true')
+        ->assertOk()
+        ->assertJsonPath('code', 0)
+        ->assertJsonPath('data.summary.total_requests', 16)
+        ->assertJsonCount(1, 'data.entries');
+
+    $this->withHeader('Authorization', 'Bearer ' . auth('api')->login($usageUser))
+        ->getJson('/api/radar-admin/usage?limit=200&include_entries=FALSE')
+        ->assertOk()
+        ->assertJsonPath('code', 0);
+
+    $this->withHeader('Authorization', 'Bearer ' . auth('api')->login($usageUser))
+        ->getJson('/api/radar-admin/usage?limit=200&includeEntries=true')
+        ->assertOk()
+        ->assertJsonPath('code', 0);
+
+    $this->withHeader('Authorization', 'Bearer ' . auth('api')->login($usageUser))
+        ->getJson('/api/radar-admin/usage?limit=200&include_entries=invalid')
+        ->assertOk()
+        ->assertJsonPath('code', 422);
+});
+
 /**
  * 构建账户与审计测试用 SQLite 内存表结构。
  *
@@ -453,8 +505,13 @@ function radarAccountCreateSchema(): void
         $table->unsignedBigInteger('menu_id')->default(0);
     });
 
-    $migration = require base_path('database/migrations/2026_12_31_140030_create_lead_radar_audit_logs_table.php');
-    $migration->up();
+    foreach ([
+        base_path('database/migrations/2026_12_31_140020_create_lead_radar_usage_table.php'),
+        base_path('database/migrations/2026_12_31_140030_create_lead_radar_audit_logs_table.php'),
+    ] as $migrationFile) {
+        $migration = require $migrationFile;
+        $migration->up();
+    }
 }
 
 /**

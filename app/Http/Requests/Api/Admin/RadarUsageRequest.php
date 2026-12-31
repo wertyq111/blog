@@ -8,6 +8,28 @@ use Illuminate\Validation\Rule;
 class RadarUsageRequest extends FormRequest
 {
     /**
+     * 校验前兼容 GET 查询串中大小写不敏感的布尔字符串（仅转换 true/false，保留非法字符串交由规则拦截）。
+     *
+     * @return void
+     * @author zhouxufeng <zxf@netsun.com>
+     * @date 2026/12/31
+     */
+    protected function prepareForValidation(): void
+    {
+        parent::prepareForValidation();
+
+        $rawIncludeEntries = $this->input('include_entries');
+        if (is_string($rawIncludeEntries)) {
+            $normalized = strtolower(trim($rawIncludeEntries));
+            if ($normalized === 'true') {
+                $this->merge(['include_entries' => true]);
+            } elseif ($normalized === 'false') {
+                $this->merge(['include_entries' => false]);
+            }
+        }
+    }
+
+    /**
      * 获取智能获客用量查询接口校验规则。
      *
      * @return array
@@ -50,6 +72,7 @@ class RadarUsageRequest extends FormRequest
             'provider' => '服务商',
             'owner_type' => '费用归属',
             'account_id' => '账户编号',
+            'include_entries' => '是否返回明细',
         ];
     }
 }
