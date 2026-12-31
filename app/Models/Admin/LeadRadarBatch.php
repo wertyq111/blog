@@ -7,6 +7,8 @@ use Illuminate\Database\Eloquent\Model;
 
 class LeadRadarBatch extends Model
 {
+    public const MODE_SALES = 'sales';
+
     /** @var string */
     protected $table = 'lead_radar_batches';
 
@@ -44,6 +46,18 @@ class LeadRadarBatch extends Model
         'is_withdrawn' => 'boolean',
         'batch_created_at' => 'datetime',
     ];
+
+    /**
+     * 判断批次是否属于公开可展示的正式获客批次。
+     *
+     * @return bool
+     * @author zhouxufeng <zxf@netsun.com>
+     * @date 2026/12/31
+     */
+    public function isPublicBatch(): bool
+    {
+        return ! $this->is_withdrawn && $this->mode === self::MODE_SALES;
+    }
 
     /**
      * 统一按应用时区格式化序列化日期字符串。

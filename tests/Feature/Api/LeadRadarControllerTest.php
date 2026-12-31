@@ -61,7 +61,7 @@ it('匿名访问公开雷达源列表在空库与同步后均返回 200 及准�
         ->assertJsonPath('data.default_source', 'mic-radar')
         ->assertJsonPath('data.sources.0.key', 'mic-radar')
         ->assertJsonPath('data.sources.0.total_companies', 3)
-        ->assertJsonPath('data.sources.0.total_batches', 2)
+        ->assertJsonPath('data.sources.0.total_batches', 1)
         ->assertJsonPath('data.sources.0.total_phones', 4)
         ->assertJsonPath('data.sources.0.total_emails', 2)
         ->assertJsonPath('data.sources.0.latest_synced_at', '2026-12-30 14:00:00');
@@ -96,7 +96,7 @@ it('匿名访问公开雷达总池与按单批筛选均返回准确数据、KPI 
         ->assertJsonPath('data.meta.source', 'mic-radar')
         ->assertJsonPath('data.meta.batch', 'ALL')
         ->assertJsonPath('data.meta.active_batch', null)
-        ->assertJsonPath('data.meta.total_batches', 2)
+        ->assertJsonPath('data.meta.total_batches', 1)
         ->assertJsonPath('data.meta.generated_at', '2026-12-30 14:00:00')
         ->assertJsonPath('data.kpis.total_companies', 3)
         ->assertJsonPath('data.kpis.tier_a_count', 1)
@@ -111,12 +111,17 @@ it('匿名访问公开雷达总池与按单批筛选均返回准确数据、KPI 
         ->assertJsonPath('data.kpis.vip_count', 1)
         ->assertJsonPath('data.kpis.pending_vip_count', 1)
         ->assertJsonPath('data.kpis.pending_count', 0)
-        ->assertJsonCount(2, 'data.batches')
+        ->assertJsonCount(1, 'data.batches')
+        ->assertJsonPath('data.batches.0.batch_key', 'p257-live-1')
         ->assertJsonCount(3, 'data.companies')
         ->assertJsonCount(0, 'data.pending')
         ->assertJsonPath('data.companies.0.lead_key', 'cn-alpha')
+        ->assertJsonPath('data.companies.0.primary_batch_key', 'p257-live-1')
+        ->assertJsonPath('data.companies.0.batch_keys', ['p257-live-1'])
         ->assertJsonPath('data.companies.1.lead_key', 'cnjtem')
         ->assertJsonPath('data.companies.2.lead_key', 'legacy-haomei')
+        ->assertJsonPath('data.companies.2.primary_batch_key', null)
+        ->assertJsonPath('data.companies.2.batch_keys', [])
         ->assertJsonPath('data.companies.1.material_relations.0.evidence_grade', 'E1')
         ->assertJsonPath('data.companies.1.emails.0.email', 'sales@jintian.example.com')
         ->assertJsonPath('data.commodities.0.commodity', '铜')
@@ -286,18 +291,21 @@ it('同步接口 withdraw_batches 可撤回隐藏批次且不影响仍归属活�
     expect(LeadRadarBatch::query()->where('batch_key', 'p257-live-1')->value('is_withdrawn'))
         ->toBeTrue();
 
-    // ALL 总池仅剩 legacy-1 批次和 2 家可见企业（cnjtem + legacy-haomei）
+    // ALL 总池仍保留 2 家可见企业（cnjtem + legacy-haomei），但无正式获客批次可展示
     $allAfterWithdraw = $this->getJson('/api/public/radar/mic-radar');
 
     $allAfterWithdraw
         ->assertOk()
-        ->assertJsonCount(1, 'data.batches')
-        ->assertJsonPath('data.batches.0.batch_key', 'legacy-1')
+        ->assertJsonCount(0, 'data.batches')
+        ->assertJsonPath('data.meta.total_batches', 0)
         ->assertJsonPath('data.kpis.total_companies', 2)
         ->assertJsonCount(2, 'data.companies')
         ->assertJsonPath('data.companies.0.lead_key', 'cnjtem')
-        ->assertJsonPath('data.companies.0.batch_keys', ['legacy-1'])
-        ->assertJsonPath('data.companies.1.lead_key', 'legacy-haomei');
+        ->assertJsonPath('data.companies.0.primary_batch_key', null)
+        ->assertJsonPath('data.companies.0.batch_keys', [])
+        ->assertJsonPath('data.companies.1.lead_key', 'legacy-haomei')
+        ->assertJsonPath('data.companies.1.primary_batch_key', null)
+        ->assertJsonPath('data.companies.1.batch_keys', []);
 
     // 显式查询已撤回批次返回空企业与空 pending
     $this->getJson('/api/public/radar/mic-radar?batch=p257-live-1')
@@ -306,6 +314,142 @@ it('同步接口 withdraw_batches 可撤回隐藏批次且不影响仍归属活�
         ->assertJsonPath('data.kpis.total_companies', 0)
         ->assertJsonCount(0, 'data.companies')
         ->assertJsonCount(0, 'data.pending');
+});
+
+it('公开接口隐藏盲测归档、历史快照复核与旧库批次及标签，同时保留全部未撤回客户', function () {
+    $admin = leadRadarCreateAdmin();
+    $token = auth('api')->login($admin);
+
+    $payload = [
+        'source' => 'mic-radar',
+        'batches' => [
+            [
+                'batch_key' => 'auto20',
+                'title' => 'auto20 · 盲测归档',
+                'origin_source' => '盲测归档',
+                'mode' => 'history',
+                'target_count' => 20,
+                'delivered_count' => 1,
+                'contactable_count' => 1,
+                'hold_count' => 0,
+                'shortfall_count' => 0,
+                'batch_created_at' => '2026-12-30 01:08:53',
+            ],
+            [
+                'batch_key' => 'recheck-44-20261230',
+                'title' => 'recheck-44-20261230 · 历史快照复核',
+                'origin_source' => '历史快照复核',
+                'mode' => 'offline',
+                'target_count' => 44,
+                'delivered_count' => 1,
+                'contactable_count' => 1,
+                'hold_count' => 0,
+                'shortfall_count' => 0,
+                'batch_created_at' => '2026-12-30 03:17:17',
+            ],
+            [
+                'batch_key' => 'legacy-1',
+                'title' => 'legacy-1 · 旧库',
+                'origin_source' => '旧库',
+                'mode' => 'legacy',
+                'target_count' => 1,
+                'delivered_count' => 1,
+                'contactable_count' => 1,
+                'hold_count' => 0,
+                'shortfall_count' => 0,
+                'batch_created_at' => '2026-12-24 10:42:19',
+            ],
+        ],
+        'companies' => [
+            array_merge(leadRadarBuildCompanyPayload('blind-co', 'auto20', ['auto20']), [
+                'sort_priority' => 400,
+            ]),
+            array_merge(leadRadarBuildCompanyPayload('offline-co', 'recheck-44-20261230', ['recheck-44-20261230']), [
+                'sort_priority' => 300,
+            ]),
+            array_merge(leadRadarBuildCompanyPayload('legacy-co', 'legacy-1', ['legacy-1']), [
+                'sort_priority' => 200,
+            ]),
+        ],
+    ];
+
+    $this->withHeader('Authorization', "Bearer {$token}")
+        ->postJson('/api/radar/sync', $payload)
+        ->assertOk()
+        ->assertJsonPath('code', 0);
+
+    // 全部都是非 sales 历史批次：总池保留全部 3 家客户、最新同步时间非空，但批次下拉列表为空且隐藏批次标签
+    $this->getJson('/api/public/radar/sources')
+        ->assertOk()
+        ->assertJsonPath('data.sources.0.total_companies', 3)
+        ->assertJsonPath('data.sources.0.total_batches', 0)
+        ->assertJsonPath('data.sources.0.latest_synced_at', '2026-12-30 14:00:00');
+
+    $this->getJson('/api/public/radar/mic-radar')
+        ->assertOk()
+        ->assertJsonCount(0, 'data.batches')
+        ->assertJsonPath('data.meta.total_batches', 0)
+        ->assertJsonPath('data.meta.latest_synced_at', '2026-12-30 14:00:00')
+        ->assertJsonPath('data.kpis.total_companies', 3)
+        ->assertJsonCount(3, 'data.companies')
+        ->assertJsonPath('data.companies.0.lead_key', 'blind-co')
+        ->assertJsonPath('data.companies.0.primary_batch_key', null)
+        ->assertJsonPath('data.companies.0.batch_keys', [])
+        ->assertJsonPath('data.companies.1.lead_key', 'offline-co')
+        ->assertJsonPath('data.companies.1.primary_batch_key', null)
+        ->assertJsonPath('data.companies.1.batch_keys', [])
+        ->assertJsonPath('data.companies.2.lead_key', 'legacy-co')
+        ->assertJsonPath('data.companies.2.primary_batch_key', null)
+        ->assertJsonPath('data.companies.2.batch_keys', []);
+
+    // 手动请求被隐藏的非 sales 批次，不暴露明细
+    $this->getJson('/api/public/radar/mic-radar?batch=auto20')
+        ->assertOk()
+        ->assertJsonPath('data.meta.active_batch', null)
+        ->assertJsonPath('data.kpis.total_companies', 0)
+        ->assertJsonCount(0, 'data.companies')
+        ->assertJsonCount(0, 'data.pending');
+
+    // 新增正式获客批次且与既有盲测企业重合时，仅暴露正式获客批次及对应标签
+    $token2 = auth('api')->login($admin);
+    $this->withHeader('Authorization', "Bearer {$token2}")
+        ->postJson('/api/radar/sync', [
+            'source' => 'mic-radar',
+            'batches' => [
+                [
+                    'batch_key' => 'sales-20261231',
+                    'title' => 'sales-20261231 · 正式获客',
+                    'origin_source' => '正式获客',
+                    'mode' => 'sales',
+                    'target_count' => 10,
+                    'delivered_count' => 1,
+                    'contactable_count' => 1,
+                    'hold_count' => 0,
+                    'shortfall_count' => 0,
+                    'batch_created_at' => '2026-12-31 09:00:00',
+                ],
+            ],
+            'companies' => [
+                array_merge(leadRadarBuildCompanyPayload('blind-co', 'sales-20261231', ['sales-20261231']), [
+                    'sort_priority' => 400,
+                ]),
+            ],
+        ])
+        ->assertOk()
+        ->assertJsonPath('code', 0);
+
+    $this->getJson('/api/public/radar/mic-radar')
+        ->assertOk()
+        ->assertJsonCount(1, 'data.batches')
+        ->assertJsonPath('data.batches.0.batch_key', 'sales-20261231')
+        ->assertJsonPath('data.batches.0.company_count', 1)
+        ->assertJsonPath('data.meta.total_batches', 1)
+        ->assertJsonPath('data.kpis.total_companies', 3)
+        ->assertJsonPath('data.companies.0.lead_key', 'blind-co')
+        ->assertJsonPath('data.companies.0.primary_batch_key', 'sales-20261231')
+        ->assertJsonPath('data.companies.0.batch_keys', ['sales-20261231'])
+        ->assertJsonPath('data.companies.1.primary_batch_key', null)
+        ->assertJsonPath('data.companies.1.batch_keys', []);
 });
 
 it('同步接口与状态更新接口对非法参数返回 422', function () {

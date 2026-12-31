@@ -15,7 +15,7 @@ class PublicRadarService
      *
      * @return array
      * @author zhouxufeng <zxf@netsun.com>
-     * @date 2026/12/30
+     * @date 2026/12/31
      */
     public function sources(): array
     {
@@ -31,6 +31,9 @@ class PublicRadarService
             $withdrawnKeys = $this->extractWithdrawnBatchKeys($batchModels);
             $activeBatches = $batchModels->filter(
                 static fn (LeadRadarBatch $batch): bool => ! $batch->is_withdrawn
+            )->values();
+            $publicBatches = $batchModels->filter(
+                static fn (LeadRadarBatch $batch): bool => $batch->isPublicBatch()
             )->values();
 
             $visibleCompanies = $this->filterVisibleCompanies(
@@ -51,7 +54,7 @@ class PublicRadarService
                 'subtitle' => (string) $sourceMeta['subtitle'],
                 'badge' => (string) $sourceMeta['badge'],
                 'total_companies' => $visibleCompanies->count(),
-                'total_batches' => $activeBatches->count(),
+                'total_batches' => $publicBatches->count(),
                 'total_phones' => $totalPhones,
                 'total_emails' => $totalEmails,
                 'latest_synced_at' => $this->resolveLatestSyncedAt($activeBatches, $visibleCompanies),
@@ -65,13 +68,13 @@ class PublicRadarService
     }
 
     /**
-     * 获取指定雷达源（可选按单批筛选）的公开只读作战池数据。
+     * 获取指定雷达源（可选按正式获客单批筛选）的公开只读作战池数据。
      *
      * @param string $source
      * @param string $batchKey
      * @return array|null
      * @author zhouxufeng <zxf@netsun.com>
-     * @date 2026/12/30
+     * @date 2026/12/31
      */
     public function show(string $source, string $batchKey): ?array
     {
@@ -90,6 +93,10 @@ class PublicRadarService
         $activeBatchModels = $allBatchModels->filter(
             static fn (LeadRadarBatch $batch): bool => ! $batch->is_withdrawn
         )->values();
+        $publicBatchModels = $allBatchModels->filter(
+            static fn (LeadRadarBatch $batch): bool => $batch->isPublicBatch()
+        )->values();
+        $publicBatchKeys = $this->extractPublicBatchKeys($publicBatchModels);
 
         $allCompanyModels = LeadRadarCompany::query()
             ->where('source', $source)
@@ -99,7 +106,7 @@ class PublicRadarService
 
         $visibleCompanies = $this->filterVisibleCompanies($allCompanyModels, $withdrawnKeys);
 
-        $companyCountByBatch = $this->countCompaniesByBatch($visibleCompanies, $withdrawnKeys);
+        $companyCountByBatch = $this->countCompaniesByBatch($visibleCompanies, $publicBatchKeys);
         $pendingCountByBatch = LeadRadarPending::query()
             ->where('source', $source)
             ->selectRaw('batch_key, COUNT(*) as aggregate')
@@ -109,24 +116,24 @@ class PublicRadarService
             ->all();
 
         $formattedBatches = [];
-        $activeBatchByKey = [];
-        foreach ($activeBatchModels as $batchModel) {
+        $publicBatchByKey = [];
+        foreach ($publicBatchModels as $batchModel) {
             $batchItem = $this->formatBatch(
                 $batchModel,
                 $companyCountByBatch[$batchModel->batch_key] ?? 0,
                 $pendingCountByBatch[$batchModel->batch_key] ?? 0,
             );
             $formattedBatches[] = $batchItem;
-            $activeBatchByKey[$batchModel->batch_key] = $batchItem;
+            $publicBatchByKey[$batchModel->batch_key] = $batchItem;
         }
 
         $isAllBatches = $batchKey === 'ALL';
-        $activeBatch = $isAllBatches ? null : ($activeBatchByKey[$batchKey] ?? null);
+        $activeBatch = $isAllBatches ? null : ($publicBatchByKey[$batchKey] ?? null);
 
         if ($isAllBatches) {
             $filteredCompanies = $visibleCompanies;
             $formattedPending = [];
-        } elseif (isset($withdrawnKeys[$batchKey])) {
+        } elseif (! isset($publicBatchKeys[$batchKey])) {
             $filteredCompanies = collect();
             $formattedPending = [];
         } else {
@@ -146,7 +153,7 @@ class PublicRadarService
         }
 
         $formattedCompanies = $filteredCompanies->map(
-            fn (LeadRadarCompany $companyModel): array => $this->formatCompany($companyModel, $withdrawnKeys)
+            fn (LeadRadarCompany $companyModel): array => $this->formatCompany($companyModel, $publicBatchKeys)
         )->values()->all();
 
         return [
@@ -187,6 +194,24 @@ class PublicRadarService
         }
 
         return $withdrawn;
+    }
+
+    /**
+     * 提取公开可展示的正式获客批次键集合。
+     *
+     * @param Collection<int, LeadRadarBatch> $publicBatchModels
+     * @return array<string, true>
+     * @author zhouxufeng <zxf@netsun.com>
+     * @date 2026/12/31
+     */
+    private function extractPublicBatchKeys(Collection $publicBatchModels): array
+    {
+        $publicKeys = [];
+        foreach ($publicBatchModels as $batchModel) {
+            $publicKeys[$batchModel->batch_key] = true;
+        }
+
+        return $publicKeys;
     }
 
     /**
@@ -232,19 +257,43 @@ class PublicRadarService
     }
 
     /**
-     * 按有效批次统计关联企业数。
+     * 提取单家企业可对外展示的正式获客批次列表。
+     *
+     * @param LeadRadarCompany $companyModel
+     * @param array<string, true> $publicBatchKeys
+     * @return array<int, string>
+     * @author zhouxufeng <zxf@netsun.com>
+     * @date 2026/12/31
+     */
+    private function resolvePublicCompanyBatchKeys(LeadRadarCompany $companyModel, array $publicBatchKeys): array
+    {
+        $batchKeys = $companyModel->batch_keys_json ?? [];
+        $visibleKeys = [];
+
+        foreach ($batchKeys as $key) {
+            $normalizedKey = (string) $key;
+            if ($normalizedKey !== '' && isset($publicBatchKeys[$normalizedKey])) {
+                $visibleKeys[] = $normalizedKey;
+            }
+        }
+
+        return array_values(array_unique($visibleKeys));
+    }
+
+    /**
+     * 按公开正式获客批次统计关联企业数。
      *
      * @param Collection<int, LeadRadarCompany> $visibleCompanies
-     * @param array<string, true> $withdrawnKeys
+     * @param array<string, true> $publicBatchKeys
      * @return array<string, int>
      * @author zhouxufeng <zxf@netsun.com>
-     * @date 2026/12/30
+     * @date 2026/12/31
      */
-    private function countCompaniesByBatch(Collection $visibleCompanies, array $withdrawnKeys): array
+    private function countCompaniesByBatch(Collection $visibleCompanies, array $publicBatchKeys): array
     {
         $counts = [];
         foreach ($visibleCompanies as $companyModel) {
-            foreach ($this->resolveActiveCompanyBatchKeys($companyModel, $withdrawnKeys) as $batchKey) {
+            foreach ($this->resolvePublicCompanyBatchKeys($companyModel, $publicBatchKeys) as $batchKey) {
                 $counts[$batchKey] = ($counts[$batchKey] ?? 0) + 1;
             }
         }
@@ -434,22 +483,28 @@ class PublicRadarService
     }
 
     /**
-     * 格式化单家公开企业卡片输出结构。
+     * 格式化单家公开企业卡片输出结构（仅暴露公开正式获客批次标签）。
      *
      * @param LeadRadarCompany $companyModel
-     * @param array<string, true> $withdrawnKeys
+     * @param array<string, true> $publicBatchKeys
      * @return array
      * @author zhouxufeng <zxf@netsun.com>
-     * @date 2026/12/30
+     * @date 2026/12/31
      */
-    private function formatCompany(LeadRadarCompany $companyModel, array $withdrawnKeys): array
+    private function formatCompany(LeadRadarCompany $companyModel, array $publicBatchKeys): array
     {
+        $publicCompanyBatchKeys = $this->resolvePublicCompanyBatchKeys($companyModel, $publicBatchKeys);
+        $primaryBatchKey = (string) $companyModel->primary_batch_key;
+        $publicPrimaryBatchKey = isset($publicBatchKeys[$primaryBatchKey])
+            ? $primaryBatchKey
+            : ($publicCompanyBatchKeys[0] ?? null);
+
         return [
             'id' => (int) $companyModel->id,
             'source' => (string) $companyModel->source,
             'lead_key' => (string) $companyModel->lead_key,
-            'primary_batch_key' => (string) $companyModel->primary_batch_key,
-            'batch_keys' => $this->resolveActiveCompanyBatchKeys($companyModel, $withdrawnKeys),
+            'primary_batch_key' => $publicPrimaryBatchKey,
+            'batch_keys' => $publicCompanyBatchKeys,
             'sub_id' => $companyModel->sub_id,
             'company_name' => (string) $companyModel->company_name,
             'cn_name' => $companyModel->cn_name,
