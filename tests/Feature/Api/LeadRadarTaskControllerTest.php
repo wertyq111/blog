@@ -488,7 +488,27 @@ it('任务列表分页、控制操作（暂停/恢复/取消/补同步）、概�
         'http://scout-113.test:3090/v1/settings/billing' => Http::response([
             'active_owner' => 'company',
             'daily_search_limit' => 500,
-            'today_usage' => ['search_requests' => 12, 'model_requests' => 3, 'model_tokens' => 1200],
+            'today_usage' => [
+                'allowed' => true,
+                'reason' => null,
+                'owner_type' => 'company',
+                'usage_date' => '2026-12-31',
+                'used' => [
+                    'search_requests' => 12,
+                    'model_requests' => 3,
+                    'model_tokens' => 1200,
+                ],
+                'limits' => [
+                    'daily_search_limit' => 500,
+                    'daily_model_request_limit' => 200,
+                    'daily_model_token_limit' => 500000,
+                ],
+                'remaining' => [
+                    'search_requests' => 488,
+                    'model_requests' => 197,
+                    'model_tokens' => 498800,
+                ],
+            ],
         ], 200),
         'http://scout-113.test:3090/v1/tasks/MIC-20261231-CTRL/pause' => Http::response([
             'task_id' => 'MIC-20261231-CTRL',
@@ -539,7 +559,7 @@ it('任务列表分页、控制操作（暂停/恢复/取消/补同步）、概�
         ], 200),
     ]);
 
-    // 概览
+    // 概览（校验嵌套 today_usage.used 三项指标均准确投影）
     $this->withHeader('Authorization', 'Bearer ' . auth('api')->login($operator))
         ->getJson('/api/radar-admin/overview')
         ->assertOk()
@@ -547,6 +567,8 @@ it('任务列表分页、控制操作（暂停/恢复/取消/补同步）、概�
         ->assertJsonPath('data.fixed_ai_model', 'deepseek-ai/DeepSeek-V4.1-Flash')
         ->assertJsonPath('data.kpis.active_tasks_count', 1)
         ->assertJsonPath('data.kpis.today_search_usage', 12)
+        ->assertJsonPath('data.kpis.today_model_requests', 3)
+        ->assertJsonPath('data.kpis.today_model_tokens', 1200)
         ->assertJsonPath('data.service_health.status', 'ok');
 
     // 任务分页列表（兼容 pageSize -> perPage）
@@ -557,12 +579,17 @@ it('任务列表分页、控制操作（暂停/恢复/取消/补同步）、概�
         ->assertJsonPath('count', 1)
         ->assertJsonPath('data.0.taskId', 'MIC-20261231-CTRL');
 
-    // 暂停 -> 恢复（带 override_decision_mode=none）-> 取消 -> 补同步
+    // 暂停 -> 空载荷恢复（必须序列化为 JSON 对象 '{}' 而非 '[]'）-> 带参数恢复 -> 取消 -> 补同步
     $this->withHeader('Authorization', 'Bearer ' . auth('api')->login($operator))
         ->postJson('/api/radar-admin/tasks/MIC-20261231-CTRL/pause')
         ->assertOk()
         ->assertJsonPath('code', 0)
         ->assertJsonPath('data.status', 'paused');
+
+    $this->withHeader('Authorization', 'Bearer ' . auth('api')->login($operator))
+        ->postJson('/api/radar-admin/tasks/MIC-20261231-CTRL/resume')
+        ->assertOk()
+        ->assertJsonPath('code', 0);
 
     $this->withHeader('Authorization', 'Bearer ' . auth('api')->login($operator))
         ->postJson('/api/radar-admin/tasks/MIC-20261231-CTRL/resume', [
@@ -601,6 +628,12 @@ it('任务列表分页、控制操作（暂停/恢复/取消/补同步）、概�
     expect(LeadRadarUsage::query()->where('usage_id', 'usg-tavily-001')->count())->toBe(1)
         ->and($usageRow->provider_credits_used)->toBeNull()
         ->and($usageRow->estimated_cost)->toBeNull();
+
+    Http::assertSent(function (HttpClientRequest $request): bool {
+        return $request->method() === 'POST'
+            && $request->url() === 'http://scout-113.test:3090/v1/tasks/MIC-20261231-CTRL/resume'
+            && $request->body() === '{}';
+    });
 
     Http::assertSent(function (HttpClientRequest $request): bool {
         if (! str_starts_with($request->url(), 'http://scout-113.test:3090/v1/usage?')) {

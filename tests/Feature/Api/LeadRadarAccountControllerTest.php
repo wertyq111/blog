@@ -352,6 +352,43 @@ it('当 113 密钥校验或轮换异常回显原始密钥时，后端必须完�
         ->and($rawBody)->toContain('[REDACTED]');
 });
 
+it('空载荷调用 verify 与 edit/update 账户接口时向 113 发送 JSON 对象 {} 而非数组 []', function () {
+    $keyAdmin = radarAccountCreateUser('empty_body_admin', 'radar_key_admin', ['radar:keys']);
+
+    Http::fake([
+        'http://scout-113.test:3090/v1/accounts/acc-empty-1/verify' => Http::response([
+            'account' => ['account_id' => 'acc-empty-1', 'owner_type' => 'company', 'key_version' => 1],
+            'verification' => ['ok' => true, 'paid_call' => false],
+        ], 200),
+        'http://scout-113.test:3090/v1/accounts/acc-empty-1' => Http::response([
+            'account' => ['account_id' => 'acc-empty-1', 'owner_type' => 'company', 'key_version' => 1],
+        ], 200),
+    ]);
+
+    $this->withHeader('Authorization', 'Bearer ' . auth('api')->login($keyAdmin))
+        ->postJson('/api/radar-admin/accounts/acc-empty-1/verify')
+        ->assertOk()
+        ->assertJsonPath('code', 0)
+        ->assertJsonPath('data.verification.ok', true);
+
+    $this->withHeader('Authorization', 'Bearer ' . auth('api')->login($keyAdmin))
+        ->putJson('/api/radar-admin/accounts/acc-empty-1')
+        ->assertOk()
+        ->assertJsonPath('code', 0);
+
+    Http::assertSent(function (HttpClientRequest $request): bool {
+        return $request->method() === 'POST'
+            && $request->url() === 'http://scout-113.test:3090/v1/accounts/acc-empty-1/verify'
+            && $request->body() === '{}';
+    });
+
+    Http::assertSent(function (HttpClientRequest $request): bool {
+        return $request->method() === 'PUT'
+            && $request->url() === 'http://scout-113.test:3090/v1/accounts/acc-empty-1'
+            && $request->body() === '{}';
+    });
+});
+
 /**
  * 构建账户与审计测试用 SQLite 内存表结构。
  *

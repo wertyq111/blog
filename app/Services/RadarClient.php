@@ -493,8 +493,14 @@ class RadarClient
         try {
             return match ($method) {
                 'GET' => $client->get($url),
-                'POST' => $payload === null ? $client->post($url) : $client->post($url, $payload),
-                'PUT' => $client->put($url, $payload ?? []),
+                'POST' => match (true) {
+                    $payload === null => $client->post($url),
+                    $payload === [] => $client->withBody('{}', 'application/json')->post($url),
+                    default => $client->post($url, $payload),
+                },
+                'PUT' => ($payload === null || $payload === [])
+                    ? $client->withBody('{}', 'application/json')->put($url)
+                    : $client->put($url, $payload),
                 default => throw new RadarServiceException("不支持的远端请求方法: {$method}", 500),
             };
         } catch (ConnectionException $exception) {

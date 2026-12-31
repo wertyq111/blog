@@ -160,10 +160,13 @@ class RadarTaskService
         $billing = null;
         try {
             $billing = $this->radarClient->getBillingSettings();
-            if (is_array($billing['today_usage'] ?? null)) {
-                $todaySearchUsage = max($todaySearchUsage, (int) ($billing['today_usage']['search_requests'] ?? 0));
-                $todayModelRequests = max($todayModelRequests, (int) ($billing['today_usage']['model_requests'] ?? 0));
-                $todayModelTokens = max($todayModelTokens, (int) ($billing['today_usage']['model_tokens'] ?? 0));
+            $billingUsed = is_array($billing['today_usage']['used'] ?? null)
+                ? $billing['today_usage']['used']
+                : null;
+            if ($billingUsed !== null) {
+                $todaySearchUsage = max($todaySearchUsage, (int) ($billingUsed['search_requests'] ?? 0));
+                $todayModelRequests = max($todayModelRequests, (int) ($billingUsed['model_requests'] ?? 0));
+                $todayModelTokens = max($todayModelTokens, (int) ($billingUsed['model_tokens'] ?? 0));
             }
         } catch (RadarServiceException) {
             $billing = null;
