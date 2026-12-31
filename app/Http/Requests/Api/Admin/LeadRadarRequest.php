@@ -36,6 +36,11 @@ class LeadRadarRequest extends FormRequest
         $enabledSources = array_keys(config('lead-radar.sources', []));
 
         return match ($this->actionMethod()) {
+            'info' => [
+                'mode' => ['nullable', 'string', Rule::in(['day', 'all'])],
+                'date' => ['nullable', 'date_format:Y-m-d'],
+                'batch' => ['nullable', 'string', 'max:64'],
+            ],
             'add' => [
                 'source' => ['required', 'string', 'max:32', Rule::in($enabledSources)],
 
@@ -151,6 +156,9 @@ class LeadRadarRequest extends FormRequest
     public function attributes(): array
     {
         return [
+            'mode' => '查看视图模式',
+            'date' => '新增统计日期',
+            'batch' => '获客批次标识',
             'source' => '雷达源标识',
             'batches' => '批次列表',
             'companies' => '企业列表',
@@ -158,5 +166,47 @@ class LeadRadarRequest extends FormRequest
             'withdraw_batches' => '待撤回批次列表',
             'call_status' => '外呼跟进状态',
         ];
+    }
+
+    /**
+     * 获取岛主管理接口校验后的视图模式（未传时默认为 day）。
+     *
+     * @return string
+     * @author zhouxufeng <zxf@netsun.com>
+     * @date 2026/12/31
+     */
+    public function viewMode(): string
+    {
+        $mode = $this->validated('mode');
+
+        return $mode === 'all' ? 'all' : 'day';
+    }
+
+    /**
+     * 获取岛主管理接口校验后的按日筛选日期（未传时为 null）。
+     *
+     * @return string|null
+     * @author zhouxufeng <zxf@netsun.com>
+     * @date 2026/12/31
+     */
+    public function dateFilter(): ?string
+    {
+        $date = $this->validated('date');
+
+        return is_string($date) && $date !== '' ? $date : null;
+    }
+
+    /**
+     * 获取岛主管理接口校验后的单批次筛选键（未传时为 null）。
+     *
+     * @return string|null
+     * @author zhouxufeng <zxf@netsun.com>
+     * @date 2026/12/31
+     */
+    public function batchKey(): ?string
+    {
+        $batch = $this->validated('batch');
+
+        return is_string($batch) && $batch !== '' ? $batch : null;
     }
 }

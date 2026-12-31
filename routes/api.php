@@ -809,6 +809,8 @@ Route::name('api')->group(function () {
             ->prefix('radar')
             ->name('radar.')
             ->group(function () {
+                // 岛主管理视角：查看批次明细、预算调度与待核实候选池
+                Route::get('{source}', 'info')->where('source', '[a-z0-9-]+')->name('info');
                 // 批量幂等同步批次、企业线索与待核实候选池
                 Route::post('sync', 'add')->name('add');
                 // 更新单家企业权威外呼状态

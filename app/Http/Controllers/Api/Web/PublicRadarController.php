@@ -39,17 +39,21 @@ class PublicRadarController extends Controller
     }
 
     /**
-     * 获取指定公开雷达源的作战池概览、批次与企业线索数据。
+     * 获取指定公开雷达源的按日新增或全部企业脱敏数据。
      *
      * @param PublicRadarRequest $request
      * @param string $source
      * @return JsonResponse
      * @author zhouxufeng <zxf@netsun.com>
-     * @date 2026/12/30
+     * @date 2026/12/31
      */
     public function show(PublicRadarRequest $request, string $source): JsonResponse
     {
-        $radarData = $this->publicRadarService->show($source, $request->batchKey());
+        $radarData = $this->publicRadarService->show(
+            $source,
+            $request->viewMode(),
+            $request->dateFilter(),
+        );
         if ($radarData === null) {
             return $this->notFoundResponse();
         }

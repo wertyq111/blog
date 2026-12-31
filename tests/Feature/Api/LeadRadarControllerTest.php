@@ -30,7 +30,7 @@ afterEach(function () {
     Carbon::setTestNow();
 });
 
-it('匿名访问公开雷达源列表在空库与同步后均返回 200 及准确统计', function () {
+it('匿名访问公开雷达源列表在空库与同步后均返回 200 及公开统计且不暴露内部批次数', function () {
     $emptyResponse = $this->getJson('/api/public/radar/sources');
 
     $emptyResponse
@@ -40,10 +40,11 @@ it('匿名访问公开雷达源列表在空库与同步后均返回 200 及准�
         ->assertJsonCount(1, 'data.sources')
         ->assertJsonPath('data.sources.0.key', 'mic-radar')
         ->assertJsonPath('data.sources.0.total_companies', 0)
-        ->assertJsonPath('data.sources.0.total_batches', 0)
         ->assertJsonPath('data.sources.0.total_phones', 0)
         ->assertJsonPath('data.sources.0.total_emails', 0)
-        ->assertJsonPath('data.sources.0.latest_synced_at', null);
+        ->assertJsonPath('data.sources.0.latest_formal_date', null)
+        ->assertJsonPath('data.sources.0.latest_synced_at', null)
+        ->assertJsonMissingPath('data.sources.0.total_batches');
 
     $admin = leadRadarCreateAdmin();
     $token = auth('api')->login($admin);
@@ -61,10 +62,11 @@ it('匿名访问公开雷达源列表在空库与同步后均返回 200 及准�
         ->assertJsonPath('data.default_source', 'mic-radar')
         ->assertJsonPath('data.sources.0.key', 'mic-radar')
         ->assertJsonPath('data.sources.0.total_companies', 3)
-        ->assertJsonPath('data.sources.0.total_batches', 1)
         ->assertJsonPath('data.sources.0.total_phones', 4)
         ->assertJsonPath('data.sources.0.total_emails', 2)
-        ->assertJsonPath('data.sources.0.latest_synced_at', '2026-12-30 14:00:00');
+        ->assertJsonPath('data.sources.0.latest_formal_date', '2026-12-30')
+        ->assertJsonPath('data.sources.0.latest_synced_at', '2026-12-30 14:00:00')
+        ->assertJsonMissingPath('data.sources.0.total_batches');
 });
 
 it('匿名访问未知雷达源返回真实 HTTP 404', function () {
@@ -74,7 +76,7 @@ it('匿名访问未知雷达源返回真实 HTTP 404', function () {
         ->assertJsonPath('msg', '雷达源不存在');
 });
 
-it('匿名访问公开雷达总池与按单批筛选均返回准确数据、KPI 与待核实列表', function () {
+it('匿名公开接口严格剥离内部运营字段并正确区分按日新增、空态日期与全部企业', function () {
     $admin = leadRadarCreateAdmin();
     $token = auth('api')->login($admin);
 
@@ -87,73 +89,306 @@ it('匿名访问公开雷达总池与按单批筛选均返回准确数据、KPI 
         ->assertJsonPath('data.companies_updated', 0)
         ->assertJsonPath('data.pending_upserted', 1);
 
-    // 默认 batch=ALL：展示跨批去重总池，按 sort_priority DESC 排序，pending 为空
-    $allResponse = $this->getJson('/api/public/radar/mic-radar');
+    // 默认按日新增：自动定位最近有新增的日期（2026-12-30），只包含 2 家 sales 企业，不含旧库企业
+    $dayResponse = $this->getJson('/api/public/radar/mic-radar?batch=p257-live-1');
+
+    $dayResponse
+        ->assertOk()
+        ->assertJsonPath('code', 0)
+        ->assertJsonPath('data.meta.source', 'mic-radar')
+        ->assertJsonPath('data.meta.mode', 'day')
+        ->assertJsonPath('data.meta.active_date', '2026-12-30')
+        ->assertJsonPath('data.meta.latest_formal_date', '2026-12-30')
+        ->assertJsonPath('data.meta.available_dates', ['2026-12-30'])
+        ->assertJsonPath('data.meta.total_all_companies', 3)
+        ->assertJsonPath('data.kpis.total_companies', 2)
+        ->assertJsonPath('data.kpis.tier_a_count', 1)
+        ->assertJsonPath('data.kpis.tier_b_count', 1)
+        ->assertJsonPath('data.kpis.legacy_count', 0)
+        ->assertJsonPath('data.kpis.total_phones', 3)
+        ->assertJsonPath('data.kpis.total_emails', 1)
+        ->assertJsonCount(2, 'data.companies')
+        ->assertJsonPath('data.companies.0.lead_key', 'cn-alpha')
+        ->assertJsonPath('data.companies.0.first_formal_date', '2026-12-30')
+        ->assertJsonPath('data.companies.1.lead_key', 'cnjtem')
+        ->assertJsonPath('data.commodities.0.commodity', '铜')
+        ->assertJsonPath('data.commodities.0.label', '铜')
+        ->assertJsonPath('data.commodities.0.count', 2)
+        // 严格脱敏断言：不含批次列表、预算调度、待核候选、运行编号与后台操作人信息
+        ->assertJsonMissingPath('data.batches')
+        ->assertJsonMissingPath('data.pending')
+        ->assertJsonMissingPath('data.meta.batch')
+        ->assertJsonMissingPath('data.meta.active_batch')
+        ->assertJsonMissingPath('data.meta.total_batches')
+        ->assertJsonMissingPath('data.kpis.pending_count')
+        ->assertJsonMissingPath('data.companies.0.primary_batch_key')
+        ->assertJsonMissingPath('data.companies.0.batch_keys')
+        ->assertJsonMissingPath('data.companies.0.review_method')
+        ->assertJsonMissingPath('data.companies.0.status_updated_by')
+        ->assertJsonMissingPath('data.companies.0.status_updated_at');
+
+    // 指定无新增日期：返回空态企业列表，但保留最新新增日与全部企业总数
+    $emptyDayResponse = $this->getJson('/api/public/radar/mic-radar?mode=day&date=2026-12-25');
+
+    $emptyDayResponse
+        ->assertOk()
+        ->assertJsonPath('code', 0)
+        ->assertJsonPath('data.meta.mode', 'day')
+        ->assertJsonPath('data.meta.active_date', '2026-12-25')
+        ->assertJsonPath('data.meta.latest_formal_date', '2026-12-30')
+        ->assertJsonPath('data.meta.total_all_companies', 3)
+        ->assertJsonPath('data.kpis.total_companies', 0)
+        ->assertJsonCount(0, 'data.companies')
+        ->assertJsonCount(0, 'data.commodities');
+
+    // 全部企业模式：跨日期去重且不继承 date 参数限制（即使传入无数据日期也返回全部 3 家）
+    $allResponse = $this->getJson('/api/public/radar/mic-radar?mode=all&date=2026-12-25');
 
     $allResponse
         ->assertOk()
         ->assertJsonPath('code', 0)
-        ->assertJsonPath('data.meta.source', 'mic-radar')
-        ->assertJsonPath('data.meta.batch', 'ALL')
-        ->assertJsonPath('data.meta.active_batch', null)
-        ->assertJsonPath('data.meta.total_batches', 1)
-        ->assertJsonPath('data.meta.generated_at', '2026-12-30 14:00:00')
+        ->assertJsonPath('data.meta.mode', 'all')
+        ->assertJsonPath('data.meta.active_date', null)
+        ->assertJsonPath('data.meta.total_all_companies', 3)
         ->assertJsonPath('data.kpis.total_companies', 3)
-        ->assertJsonPath('data.kpis.tier_a_count', 1)
-        ->assertJsonPath('data.kpis.tier_b_count', 1)
-        ->assertJsonPath('data.kpis.tier_c_count', 0)
         ->assertJsonPath('data.kpis.legacy_count', 1)
-        ->assertJsonPath('data.kpis.contactable_count', 2)
-        ->assertJsonPath('data.kpis.hold_count', 1)
-        ->assertJsonPath('data.kpis.attention_count', 2)
         ->assertJsonPath('data.kpis.total_phones', 4)
         ->assertJsonPath('data.kpis.total_emails', 2)
-        ->assertJsonPath('data.kpis.vip_count', 1)
-        ->assertJsonPath('data.kpis.pending_vip_count', 1)
-        ->assertJsonPath('data.kpis.pending_count', 0)
-        ->assertJsonCount(1, 'data.batches')
-        ->assertJsonPath('data.batches.0.batch_key', 'p257-live-1')
         ->assertJsonCount(3, 'data.companies')
-        ->assertJsonCount(0, 'data.pending')
-        ->assertJsonPath('data.companies.0.lead_key', 'cn-alpha')
-        ->assertJsonPath('data.companies.0.primary_batch_key', 'p257-live-1')
-        ->assertJsonPath('data.companies.0.batch_keys', ['p257-live-1'])
-        ->assertJsonPath('data.companies.1.lead_key', 'cnjtem')
         ->assertJsonPath('data.companies.2.lead_key', 'legacy-haomei')
-        ->assertJsonPath('data.companies.2.primary_batch_key', null)
-        ->assertJsonPath('data.companies.2.batch_keys', [])
-        ->assertJsonPath('data.companies.1.material_relations.0.evidence_grade', 'E1')
-        ->assertJsonPath('data.companies.1.emails.0.email', 'sales@jintian.example.com')
-        ->assertJsonPath('data.commodities.0.commodity', '铜')
-        ->assertJsonPath('data.commodities.0.count', 2)
-        ->assertJsonPath('data.commodities.1.commodity', '铝')
-        ->assertJsonPath('data.commodities.1.count', 1);
-
-    // 单批筛选 ?batch=p257-live-1：返回该批 2 家企业 + 1 条 pending + 对应 active_batch 与 summary 原始键
-    $batchResponse = $this->getJson('/api/public/radar/mic-radar?batch=p257-live-1');
-
-    $batchResponse
-        ->assertOk()
-        ->assertJsonPath('code', 0)
-        ->assertJsonPath('data.meta.batch', 'p257-live-1')
-        ->assertJsonPath('data.meta.active_batch.batch_key', 'p257-live-1')
-        ->assertJsonPath('data.meta.active_batch.company_count', 2)
-        ->assertJsonPath('data.meta.active_batch.pending_count', 1)
-        ->assertJsonPath('data.meta.active_batch.summary.A', 1)
-        ->assertJsonPath('data.meta.active_batch.summary.B', 1)
-        ->assertJsonPath('data.kpis.total_companies', 2)
-        ->assertJsonPath('data.kpis.total_phones', 3)
-        ->assertJsonPath('data.kpis.total_emails', 1)
-        ->assertJsonPath('data.kpis.pending_count', 1)
-        ->assertJsonCount(2, 'data.companies')
-        ->assertJsonCount(1, 'data.pending')
-        ->assertJsonPath('data.pending.0.sub_id', 'pending-shop-1');
+        ->assertJsonPath('data.companies.2.first_formal_date', null)
+        ->assertJsonMissingPath('data.batches')
+        ->assertJsonMissingPath('data.pending');
 });
 
-it('未登录调用同步与状态更新接口均返回 401 且不修改数据', function () {
+it('按北京时间首次正式入库日期统计：同日多轮合并去重、跨日重复与状态更新不重计、历史导入不入按日新增且品种归并准确', function () {
+    $admin = leadRadarCreateAdmin();
+    $token1 = auth('api')->login($admin);
+
+    // 1. 2026-12-30 导入历史/盲测/旧库批次：全部不进入按日新增
+    $this->withHeader('Authorization', "Bearer {$token1}")
+        ->postJson('/api/radar/sync', [
+            'source' => 'mic-radar',
+            'batches' => [
+                [
+                    'batch_key' => 'auto20',
+                    'title' => 'auto20 · 盲测归档',
+                    'origin_source' => '盲测归档',
+                    'mode' => 'history',
+                    'batch_created_at' => '2026-12-30 01:08:53',
+                ],
+                [
+                    'batch_key' => 'recheck-44-20261230',
+                    'title' => 'recheck-44-20261230 · 历史快照复核',
+                    'origin_source' => '历史快照复核',
+                    'mode' => 'offline',
+                    'batch_created_at' => '2026-12-30 03:17:17',
+                ],
+                [
+                    'batch_key' => 'legacy-1',
+                    'title' => 'legacy-1 · 旧库',
+                    'origin_source' => '旧库',
+                    'mode' => 'legacy',
+                    'batch_created_at' => '2026-12-24 10:42:19',
+                ],
+            ],
+            'companies' => [
+                array_merge(leadRadarBuildCompanyPayload('hist-1', 'auto20', ['auto20']), ['sort_priority' => 300]),
+                array_merge(leadRadarBuildCompanyPayload('hist-2', 'recheck-44-20261230', ['recheck-44-20261230']), ['sort_priority' => 250]),
+                array_merge(leadRadarBuildCompanyPayload('hist-3', 'legacy-1', ['legacy-1']), ['match_tier' => 'legacy', 'sort_priority' => 100]),
+            ],
+        ])
+        ->assertOk()
+        ->assertJsonPath('code', 0);
+
+    // 历史导入完成后：按日新增为空，全部企业为 3 家
+    $this->getJson('/api/public/radar/mic-radar?mode=day')
+        ->assertOk()
+        ->assertJsonPath('data.meta.active_date', null)
+        ->assertJsonPath('data.meta.latest_formal_date', null)
+        ->assertJsonPath('data.meta.total_all_companies', 3)
+        ->assertJsonPath('data.kpis.total_companies', 0)
+        ->assertJsonCount(0, 'data.companies');
+
+    $this->getJson('/api/public/radar/mic-radar?mode=all')
+        ->assertOk()
+        ->assertJsonPath('data.kpis.total_companies', 3)
+        ->assertJsonCount(3, 'data.companies');
+
+    // 2. 推进至北京时间 2026-12-31 00:05:00（对应 UTC 12-30 16:05:00，验证北京零点跨日口径）
+    Carbon::setTestNow(Carbon::create(2026, 12, 31, 0, 5, 0, 'Asia/Shanghai'));
+    $token2 = auth('api')->login($admin);
+
+    // 同日第一轮正式运行：含 v37:玻璃、玻璃、铝、v37:铝型材
+    $this->withHeader('Authorization', "Bearer {$token2}")
+        ->postJson('/api/radar/sync', [
+            'source' => 'mic-radar',
+            'batches' => [
+                [
+                    'batch_key' => 'v37-sales-20261231-1020',
+                    'title' => 'v37-sales-20261231-1020 · 正式获客',
+                    'origin_source' => '正式获客',
+                    'mode' => 'sales',
+                    'batch_created_at' => '2026-12-30 16:04:00',
+                ],
+            ],
+            'companies' => [
+                array_merge(leadRadarBuildCompanyPayload('day1-glass-1', 'v37-sales-20261231-1020', ['v37-sales-20261231-1020']), [
+                    'commodity' => '玻璃',
+                    'sector' => '建材',
+                    'match_tier' => 'A',
+                    'sort_priority' => 450,
+                ]),
+                array_merge(leadRadarBuildCompanyPayload('day1-glass-2', 'v37-sales-20261231-1020', ['v37-sales-20261231-1020']), [
+                    'commodity' => 'v37:玻璃',
+                    'sector' => '建材',
+                    'match_tier' => 'B',
+                    'sort_priority' => 440,
+                ]),
+                array_merge(leadRadarBuildCompanyPayload('day1-alu-1', 'v37-sales-20261231-1020', ['v37-sales-20261231-1020']), [
+                    'commodity' => '铝',
+                    'sector' => '有色',
+                    'match_tier' => 'A',
+                    'sort_priority' => 430,
+                ]),
+            ],
+        ])
+        ->assertOk()
+        ->assertJsonPath('code', 0);
+
+    // 同日第二轮补搜：1 家新铝型材 + 1 家与第一轮重合企业（同日去重合并，保留双批次追溯）
+    Carbon::setTestNow(Carbon::create(2026, 12, 31, 10, 36, 47, 'Asia/Shanghai'));
+    $token3 = auth('api')->login($admin);
+
+    $this->withHeader('Authorization', "Bearer {$token3}")
+        ->postJson('/api/radar/sync', [
+            'source' => 'mic-radar',
+            'batches' => [
+                [
+                    'batch_key' => 'v37-plus-20261231-01',
+                    'title' => 'v37-plus-20261231-01 · 正式获客',
+                    'origin_source' => '正式获客',
+                    'mode' => 'sales',
+                    'batch_created_at' => '2026-12-31 02:36:43',
+                ],
+            ],
+            'companies' => [
+                array_merge(leadRadarBuildCompanyPayload('day1-glass-1', 'v37-plus-20261231-01', ['v37-plus-20261231-01']), [
+                    'commodity' => '玻璃',
+                    'sector' => '建材',
+                    'match_tier' => 'A',
+                    'sort_priority' => 450,
+                ]),
+                array_merge(leadRadarBuildCompanyPayload('day1-alu-2', 'v37-plus-20261231-01', ['v37-plus-20261231-01']), [
+                    'commodity' => 'v37:铝型材',
+                    'sector' => '全类目扩展',
+                    'wx_pitch' => '您好，生意社行情服务，想对接贵司v37:铝销售合作，烦请通过',
+                    'match_tier' => 'B',
+                    'sort_priority' => 420,
+                ]),
+            ],
+        ])
+        ->assertOk()
+        ->assertJsonPath('code', 0);
+
+    // 校验 2026-12-31 当日合并展示 4 家，品种清洗并归并：玻璃 2、铝（含铝型材） 2
+    $dec31Response = $this->getJson('/api/public/radar/mic-radar?mode=day');
+
+    $dec31Response
+        ->assertOk()
+        ->assertJsonPath('data.meta.active_date', '2026-12-31')
+        ->assertJsonPath('data.meta.latest_formal_date', '2026-12-31')
+        ->assertJsonPath('data.meta.total_all_companies', 7)
+        ->assertJsonPath('data.kpis.total_companies', 4)
+        ->assertJsonCount(4, 'data.companies')
+        ->assertJsonPath('data.companies.1.commodity', '玻璃')
+        ->assertJsonPath('data.companies.1.commodity_group', '玻璃')
+        ->assertJsonPath('data.companies.3.commodity', '铝型材')
+        ->assertJsonPath('data.companies.3.commodity_group', '铝')
+        ->assertJsonPath('data.companies.3.wx_pitch', '您好，生意社行情服务，想对接贵司铝销售合作，烦请通过');
+
+    $commoditiesByKey = collect($dec31Response->json('data.commodities'))->keyBy('commodity');
+    expect($commoditiesByKey['玻璃']['label'])->toBe('玻璃')
+        ->and($commoditiesByKey['玻璃']['count'])->toBe(2)
+        ->and($commoditiesByKey['铝']['label'])->toBe('铝（含铝型材）')
+        ->and($commoditiesByKey['铝']['sector'])->toBe('有色')
+        ->and($commoditiesByKey['铝']['count'])->toBe(2);
+
+    // 校验数据库原始 commodity 与多批次追溯关系均未被物理覆盖或合并
+    $rawAluProfile = LeadRadarCompany::query()->where('lead_key', 'day1-alu-2')->firstOrFail();
+    $dupCompany = LeadRadarCompany::query()->where('lead_key', 'day1-glass-1')->firstOrFail();
+    expect($rawAluProfile->commodity)->toBe('v37:铝型材')
+        ->and($dupCompany->batch_keys_json)->toBe(['v37-sales-20261231-1020', 'v37-plus-20261231-01']);
+
+    // 3. 推进至 2027-01-01：修改外呼状态 + 跨日重同步旧企业 + 同步 1 家全新企业
+    Carbon::setTestNow(Carbon::create(2027, 1, 1, 9, 30, 0, 'Asia/Shanghai'));
+    $token4 = auth('api')->login($admin);
+
+    $this->withHeader('Authorization', "Bearer {$token4}")
+        ->putJson("/api/radar/companies/{$dupCompany->id}", ['call_status' => 'connected'])
+        ->assertOk()
+        ->assertJsonPath('code', 0);
+
+    $token5 = auth('api')->login($admin);
+    $this->withHeader('Authorization', "Bearer {$token5}")
+        ->postJson('/api/radar/sync', [
+            'source' => 'mic-radar',
+            'batches' => [
+                [
+                    'batch_key' => 'v37-sales-20270101-0930',
+                    'title' => 'v37-sales-20270101-0930 · 正式获客',
+                    'origin_source' => '正式获客',
+                    'mode' => 'sales',
+                    'batch_created_at' => '2027-01-01 09:30:00',
+                ],
+            ],
+            'companies' => [
+                array_merge(leadRadarBuildCompanyPayload('day1-glass-1', 'v37-sales-20270101-0930', ['v37-sales-20270101-0930']), [
+                    'commodity' => '玻璃',
+                    'sort_priority' => 450,
+                ]),
+                array_merge(leadRadarBuildCompanyPayload('day2-copper-1', 'v37-sales-20270101-0930', ['v37-sales-20270101-0930']), [
+                    'commodity' => '铜',
+                    'sort_priority' => 410,
+                ]),
+            ],
+        ])
+        ->assertOk()
+        ->assertJsonPath('code', 0);
+
+    // 2027-01-01 仅新增 1 家（跨日重复企业不再记为 01-01 新增），2026-12-31 仍为 4 家
+    $this->getJson('/api/public/radar/mic-radar?mode=day')
+        ->assertOk()
+        ->assertJsonPath('data.meta.active_date', '2027-01-01')
+        ->assertJsonPath('data.meta.available_dates', ['2027-01-01', '2026-12-31'])
+        ->assertJsonPath('data.meta.total_all_companies', 8)
+        ->assertJsonPath('data.kpis.total_companies', 1)
+        ->assertJsonPath('data.companies.0.lead_key', 'day2-copper-1');
+
+    $this->getJson('/api/public/radar/mic-radar?mode=day&date=2026-12-31')
+        ->assertOk()
+        ->assertJsonPath('data.kpis.total_companies', 4)
+        ->assertJsonCount(4, 'data.companies');
+
+    $dupCompany->refresh();
+    expect($dupCompany->first_formal_date?->format('Y-m-d'))->toBe('2026-12-31')
+        ->and($dupCompany->call_status)->toBe('connected')
+        ->and($dupCompany->batch_keys_json)->toBe([
+            'v37-sales-20261231-1020',
+            'v37-plus-20261231-01',
+            'v37-sales-20270101-0930',
+        ]);
+});
+
+it('未登录调用岛主详情、同步与状态更新接口均返回 401 且不修改数据', function () {
     app(LeadRadarService::class)->sync(leadRadarSampleSyncPayload());
 
     $company = LeadRadarCompany::query()->where('lead_key', 'cnjtem')->firstOrFail();
+
+    // 未携带 Token 调用 GET /api/radar/mic-radar
+    $this->getJson('/api/radar/mic-radar')
+        ->assertOk()
+        ->assertJsonPath('code', 401);
 
     // 未携带 Token 调用 POST /api/radar/sync
     $this->postJson('/api/radar/sync', leadRadarSampleSyncPayload())
@@ -179,7 +414,7 @@ it('未登录调用同步与状态更新接口均返回 401 且不修改数据',
         ->and($company->status_updated_at)->toBeNull();
 });
 
-it('登录后更新权威外呼状态并支持幂等重推时严格保留既有外呼状态', function () {
+it('登录后岛主接口完整保留批次摘要、预算调度、待核实候选池并支持权威外呼状态更新与幂等保留', function () {
     $admin = leadRadarCreateAdmin();
     $token1 = auth('api')->login($admin);
 
@@ -190,16 +425,41 @@ it('登录后更新权威外呼状态并支持幂等重推时严格保留既有�
 
     $company = LeadRadarCompany::query()->where('lead_key', 'cnjtem')->firstOrFail();
 
+    // 岛主访问单批视图：可见 budget_used / budget_limit / reasons / summary / pending / batch_keys
+    $tokenOwner = auth('api')->login($admin);
+    $this->withHeader('Authorization', "Bearer {$tokenOwner}")
+        ->getJson('/api/radar/mic-radar?batch=p257-live-1')
+        ->assertOk()
+        ->assertJsonPath('code', 0)
+        ->assertJsonPath('data.meta.batch', 'p257-live-1')
+        ->assertJsonPath('data.meta.active_batch.batch_key', 'p257-live-1')
+        ->assertJsonPath('data.meta.active_batch.budget_used', 42)
+        ->assertJsonPath('data.meta.active_batch.budget_limit', 100)
+        ->assertJsonPath('data.meta.active_batch.reasons.0', '有色铜重点补量')
+        ->assertJsonPath('data.meta.active_batch.summary.A', 1)
+        ->assertJsonPath('data.kpis.pending_count', 1)
+        ->assertJsonCount(1, 'data.batches')
+        ->assertJsonCount(2, 'data.companies')
+        ->assertJsonCount(1, 'data.pending')
+        ->assertJsonPath('data.companies.0.primary_batch_key', 'p257-live-1')
+        ->assertJsonPath('data.companies.0.batch_keys', ['p257-live-1'])
+        ->assertJsonPath('data.pending.0.sub_id', 'pending-shop-1');
+
+    // 岛主访问未知源返回 404 业务码
+    $token404 = auth('api')->login($admin);
+    $this->withHeader('Authorization', "Bearer {$token404}")
+        ->getJson('/api/radar/unknown-radar')
+        ->assertOk()
+        ->assertJsonPath('code', 404);
+
     // 推进到 14:15:00 更新权威外呼状态（验证小驼峰 callStatus 也兼容）
     Carbon::setTestNow(Carbon::create(2026, 12, 30, 14, 15, 0, 'Asia/Shanghai'));
     $token2 = auth('api')->login($admin);
 
-    $editResponse = $this->withHeader('Authorization', "Bearer {$token2}")
+    $this->withHeader('Authorization', "Bearer {$token2}")
         ->putJson("/api/radar/companies/{$company->id}", [
             'callStatus' => 'connected',
-        ]);
-
-    $editResponse
+        ])
         ->assertOk()
         ->assertJsonPath('code', 0)
         ->assertJsonPath('data.id', $company->id)
@@ -212,63 +472,58 @@ it('登录后更新权威外呼状态并支持幂等重推时严格保留既有�
     Carbon::setTestNow(Carbon::create(2026, 12, 30, 15, 0, 0, 'Asia/Shanghai'));
     $token3 = auth('api')->login($admin);
 
-    $reSyncPayload = [
-        'source' => 'mic-radar',
-        'batches' => [
-            [
-                'batch_key' => 'p260-live-2',
-                'title' => 'p260-live-2 · 增量补推',
-                'origin_source' => '正式获客',
-                'mode' => 'sales',
-                'target_count' => 10,
-                'delivered_count' => 1,
-                'contactable_count' => 1,
-                'hold_count' => 0,
-                'shortfall_count' => 0,
-                'batch_created_at' => '2026-12-30T15:00:00+08:00',
-            ],
-        ],
-        'companies' => [
-            array_merge(leadRadarBuildCompanyPayload('cnjtem', 'p260-live-2', ['p260-live-2']), [
-                'matched_product' => '更新后的铜杆与铜排依据',
-                'tel_pitch' => '更新后的电销破冰话术',
-                'call_status' => 'invalid',
-            ]),
-        ],
-    ];
-
     $this->withHeader('Authorization', "Bearer {$token3}")
-        ->postJson('/api/radar/sync', $reSyncPayload)
+        ->postJson('/api/radar/sync', [
+            'source' => 'mic-radar',
+            'batches' => [
+                [
+                    'batch_key' => 'p260-live-2',
+                    'title' => 'p260-live-2 · 增量补推',
+                    'origin_source' => '正式获客',
+                    'mode' => 'sales',
+                    'target_count' => 10,
+                    'delivered_count' => 1,
+                    'contactable_count' => 1,
+                    'hold_count' => 0,
+                    'shortfall_count' => 0,
+                    'batch_created_at' => '2026-12-30T15:00:00+08:00',
+                ],
+            ],
+            'companies' => [
+                array_merge(leadRadarBuildCompanyPayload('cnjtem', 'p260-live-2', ['p260-live-2']), [
+                    'matched_product' => '更新后的铜杆与铜排依据',
+                    'tel_pitch' => '更新后的电销破冰话术',
+                    'call_status' => 'invalid',
+                ]),
+            ],
+        ])
         ->assertOk()
         ->assertJsonPath('code', 0)
         ->assertJsonPath('data.companies_created', 0)
         ->assertJsonPath('data.companies_updated', 1);
 
     $company->refresh();
-
     expect($company->primary_batch_key)->toBe('p257-live-1')
+        ->and($company->first_formal_date?->format('Y-m-d'))->toBe('2026-12-30')
         ->and($company->batch_keys_json)->toBe(['p257-live-1', 'p260-live-2'])
         ->and($company->matched_product)->toBe('更新后的铜杆与铜排依据')
-        ->and($company->tel_pitch)->toBe('更新后的电销破冰话术')
         ->and($company->call_status)->toBe('connected')
-        ->and($company->status_updated_by)->toBe($admin->id)
-        ->and($company->status_updated_at?->format('Y-m-d H:i:s'))->toBe('2026-12-30 14:15:00');
+        ->and($company->status_updated_by)->toBe($admin->id);
 
-    // 公开只读接口同步可见权威状态
-    $this->getJson('/api/public/radar/mic-radar?batch=p260-live-2')
+    // 公开只读接口同步可见权威状态但不暴露操作人 ID
+    $this->getJson('/api/public/radar/mic-radar?mode=day')
         ->assertOk()
-        ->assertJsonPath('data.companies.0.lead_key', 'cnjtem')
-        ->assertJsonPath('data.companies.0.call_status', 'connected')
-        ->assertJsonPath('data.companies.0.status_updated_by', $admin->id)
-        ->assertJsonPath('data.companies.0.status_updated_at', '2026-12-30 14:15:00');
+        ->assertJsonPath('data.companies.1.lead_key', 'cnjtem')
+        ->assertJsonPath('data.companies.1.call_status', 'connected')
+        ->assertJsonMissingPath('data.companies.1.status_updated_by');
 });
 
-it('同步接口 withdraw_batches 可撤回隐藏批次且不影响仍归属活跃批次的跨批企业', function () {
+it('同步接口 withdraw_batches 撤回唯一正式批次后不再计入按日新增，同时保留仍归属历史批次企业的全量可见性', function () {
     $admin = leadRadarCreateAdmin();
     $token1 = auth('api')->login($admin);
 
     $payload = leadRadarSampleSyncPayload();
-    // 让 cnjtem 同时出现在 p257-live-1 和 legacy-1 两个批次中
+    // 让 cnjtem 同时出现在 p257-live-1（sales）和 legacy-1（legacy）两个批次中
     $payload['companies'][1]['batch_keys'] = ['p257-live-1', 'legacy-1'];
 
     $this->withHeader('Authorization', "Bearer {$token1}")
@@ -276,9 +531,8 @@ it('同步接口 withdraw_batches 可撤回隐藏批次且不影响仍归属活�
         ->assertOk()
         ->assertJsonPath('code', 0);
 
-    // 撤回 p257-live-1：cn-alpha 仅属于 p257-live-1 应被隐藏；cnjtem 同时属于 legacy-1 应保留可见
+    // 撤回 p257-live-1
     $token2 = auth('api')->login($admin);
-
     $this->withHeader('Authorization', "Bearer {$token2}")
         ->postJson('/api/radar/sync', [
             'source' => 'mic-radar',
@@ -291,24 +545,26 @@ it('同步接口 withdraw_batches 可撤回隐藏批次且不影响仍归属活�
     expect(LeadRadarBatch::query()->where('batch_key', 'p257-live-1')->value('is_withdrawn'))
         ->toBeTrue();
 
-    // ALL 总池仍保留 2 家可见企业（cnjtem + legacy-haomei），但无正式获客批次可展示
-    $allAfterWithdraw = $this->getJson('/api/public/radar/mic-radar');
-
-    $allAfterWithdraw
+    // 按日新增清空（已无有效 sales 批次），全部企业保留 2 家（cnjtem + legacy-haomei）
+    $this->getJson('/api/public/radar/mic-radar?mode=day')
         ->assertOk()
-        ->assertJsonCount(0, 'data.batches')
-        ->assertJsonPath('data.meta.total_batches', 0)
+        ->assertJsonPath('data.meta.active_date', null)
+        ->assertJsonPath('data.meta.total_all_companies', 2)
+        ->assertJsonPath('data.kpis.total_companies', 0)
+        ->assertJsonCount(0, 'data.companies');
+
+    $this->getJson('/api/public/radar/mic-radar?mode=all')
+        ->assertOk()
         ->assertJsonPath('data.kpis.total_companies', 2)
         ->assertJsonCount(2, 'data.companies')
         ->assertJsonPath('data.companies.0.lead_key', 'cnjtem')
-        ->assertJsonPath('data.companies.0.primary_batch_key', null)
-        ->assertJsonPath('data.companies.0.batch_keys', [])
-        ->assertJsonPath('data.companies.1.lead_key', 'legacy-haomei')
-        ->assertJsonPath('data.companies.1.primary_batch_key', null)
-        ->assertJsonPath('data.companies.1.batch_keys', []);
+        ->assertJsonPath('data.companies.0.first_formal_date', null)
+        ->assertJsonPath('data.companies.1.lead_key', 'legacy-haomei');
 
-    // 显式查询已撤回批次返回空企业与空 pending
-    $this->getJson('/api/public/radar/mic-radar?batch=p257-live-1')
+    // 岛主显式请求已撤回批次也不暴露明细
+    $token3 = auth('api')->login($admin);
+    $this->withHeader('Authorization', "Bearer {$token3}")
+        ->getJson('/api/radar/mic-radar?batch=p257-live-1')
         ->assertOk()
         ->assertJsonPath('data.meta.active_batch', null)
         ->assertJsonPath('data.kpis.total_companies', 0)
@@ -316,143 +572,92 @@ it('同步接口 withdraw_batches 可撤回隐藏批次且不影响仍归属活�
         ->assertJsonCount(0, 'data.pending');
 });
 
-it('公开接口隐藏盲测归档、历史快照复核与旧库批次及标签，同时保留全部未撤回客户', function () {
-    $admin = leadRadarCreateAdmin();
-    $token = auth('api')->login($admin);
+it('新增字段迁移仅为存量有效 sales 企业回填首次正式入库日期并保持历史导入为 NULL', function () {
+    // 模拟迁移前表结构并写入 1 家历史导入 + 1 家存量正式获客企业
+    $migration = require base_path('database/migrations/2026_12_31_120000_add_first_formal_date_to_lead_radar_companies_table.php');
+    $migration->down();
 
-    $payload = [
+    DB::table('lead_radar_batches')->insert([
+        [
+            'source' => 'mic-radar',
+            'batch_key' => 'legacy-old',
+            'title' => 'legacy-old · 旧库',
+            'origin_source' => '旧库',
+            'mode' => 'legacy',
+            'is_withdrawn' => 0,
+            'batch_created_at' => '2026-12-24 10:00:00',
+            'created_at' => '2026-12-30 14:27:53',
+            'updated_at' => '2026-12-30 14:27:53',
+        ],
+        [
+            'source' => 'mic-radar',
+            'batch_key' => 'v37-sales-20261231-1020',
+            'title' => 'v37-sales-20261231-1020 · 正式获客',
+            'origin_source' => '正式获客',
+            'mode' => 'sales',
+            'is_withdrawn' => 0,
+            'batch_created_at' => '2026-12-31 02:33:54',
+            'created_at' => '2026-12-31 10:34:32',
+            'updated_at' => '2026-12-31 10:34:32',
+        ],
+    ]);
+
+    $baseCompanyRow = [
         'source' => 'mic-radar',
-        'batches' => [
-            [
-                'batch_key' => 'auto20',
-                'title' => 'auto20 · 盲测归档',
-                'origin_source' => '盲测归档',
-                'mode' => 'history',
-                'target_count' => 20,
-                'delivered_count' => 1,
-                'contactable_count' => 1,
-                'hold_count' => 0,
-                'shortfall_count' => 0,
-                'batch_created_at' => '2026-12-30 01:08:53',
-            ],
-            [
-                'batch_key' => 'recheck-44-20261230',
-                'title' => 'recheck-44-20261230 · 历史快照复核',
-                'origin_source' => '历史快照复核',
-                'mode' => 'offline',
-                'target_count' => 44,
-                'delivered_count' => 1,
-                'contactable_count' => 1,
-                'hold_count' => 0,
-                'shortfall_count' => 0,
-                'batch_created_at' => '2026-12-30 03:17:17',
-            ],
-            [
-                'batch_key' => 'legacy-1',
-                'title' => 'legacy-1 · 旧库',
-                'origin_source' => '旧库',
-                'mode' => 'legacy',
-                'target_count' => 1,
-                'delivered_count' => 1,
-                'contactable_count' => 1,
-                'hold_count' => 0,
-                'shortfall_count' => 0,
-                'batch_created_at' => '2026-12-24 10:42:19',
-            ],
-        ],
-        'companies' => [
-            array_merge(leadRadarBuildCompanyPayload('blind-co', 'auto20', ['auto20']), [
-                'sort_priority' => 400,
-            ]),
-            array_merge(leadRadarBuildCompanyPayload('offline-co', 'recheck-44-20261230', ['recheck-44-20261230']), [
-                'sort_priority' => 300,
-            ]),
-            array_merge(leadRadarBuildCompanyPayload('legacy-co', 'legacy-1', ['legacy-1']), [
-                'sort_priority' => 200,
-            ]),
-        ],
+        'company_name' => '测试企业',
+        'match_tier' => 'A',
+        'tier_label' => 'A级',
+        'member_level' => '钻石',
+        'member_display' => '钻石',
+        'member_filter_tag' => 'vip',
+        'commodity' => '玻璃',
+        'role_type' => 'downstream',
+        'roles_label' => '下游',
+        'recommend_product' => '现货通',
+        'chain_label' => 'A级',
+        'hold_for_contact' => 0,
+        'has_attention' => 0,
+        'phones_json' => '[]',
+        'tel_pitch' => '话术',
+        'wx_pitch' => '微信话术',
+        'search_text' => '测试',
+        'sort_priority' => 100,
+        'call_status' => 'new',
     ];
 
-    $this->withHeader('Authorization', "Bearer {$token}")
-        ->postJson('/api/radar/sync', $payload)
-        ->assertOk()
-        ->assertJsonPath('code', 0);
+    DB::table('lead_radar_companies')->insert([
+        array_merge($baseCompanyRow, [
+            'lead_key' => 'pre-legacy',
+            'primary_batch_key' => 'legacy-old',
+            'batch_keys_json' => '["legacy-old"]',
+            'created_at' => '2026-12-30 14:27:53',
+            'updated_at' => '2026-12-30 14:27:53',
+        ]),
+        array_merge($baseCompanyRow, [
+            'lead_key' => 'pre-sales',
+            'primary_batch_key' => 'v37-sales-20261231-1020',
+            'batch_keys_json' => '["v37-sales-20261231-1020"]',
+            'created_at' => '2026-12-31 10:34:32',
+            'updated_at' => '2026-12-31 10:34:32',
+        ]),
+    ]);
 
-    // 全部都是非 sales 历史批次：总池保留全部 3 家客户、最新同步时间非空，但批次下拉列表为空且隐藏批次标签
-    $this->getJson('/api/public/radar/sources')
-        ->assertOk()
-        ->assertJsonPath('data.sources.0.total_companies', 3)
-        ->assertJsonPath('data.sources.0.total_batches', 0)
-        ->assertJsonPath('data.sources.0.latest_synced_at', '2026-12-30 14:00:00');
+    $migration->up();
 
-    $this->getJson('/api/public/radar/mic-radar')
-        ->assertOk()
-        ->assertJsonCount(0, 'data.batches')
-        ->assertJsonPath('data.meta.total_batches', 0)
-        ->assertJsonPath('data.meta.latest_synced_at', '2026-12-30 14:00:00')
-        ->assertJsonPath('data.kpis.total_companies', 3)
-        ->assertJsonCount(3, 'data.companies')
-        ->assertJsonPath('data.companies.0.lead_key', 'blind-co')
-        ->assertJsonPath('data.companies.0.primary_batch_key', null)
-        ->assertJsonPath('data.companies.0.batch_keys', [])
-        ->assertJsonPath('data.companies.1.lead_key', 'offline-co')
-        ->assertJsonPath('data.companies.1.primary_batch_key', null)
-        ->assertJsonPath('data.companies.1.batch_keys', [])
-        ->assertJsonPath('data.companies.2.lead_key', 'legacy-co')
-        ->assertJsonPath('data.companies.2.primary_batch_key', null)
-        ->assertJsonPath('data.companies.2.batch_keys', []);
-
-    // 手动请求被隐藏的非 sales 批次，不暴露明细
-    $this->getJson('/api/public/radar/mic-radar?batch=auto20')
-        ->assertOk()
-        ->assertJsonPath('data.meta.active_batch', null)
-        ->assertJsonPath('data.kpis.total_companies', 0)
-        ->assertJsonCount(0, 'data.companies')
-        ->assertJsonCount(0, 'data.pending');
-
-    // 新增正式获客批次且与既有盲测企业重合时，仅暴露正式获客批次及对应标签
-    $token2 = auth('api')->login($admin);
-    $this->withHeader('Authorization', "Bearer {$token2}")
-        ->postJson('/api/radar/sync', [
-            'source' => 'mic-radar',
-            'batches' => [
-                [
-                    'batch_key' => 'sales-20261231',
-                    'title' => 'sales-20261231 · 正式获客',
-                    'origin_source' => '正式获客',
-                    'mode' => 'sales',
-                    'target_count' => 10,
-                    'delivered_count' => 1,
-                    'contactable_count' => 1,
-                    'hold_count' => 0,
-                    'shortfall_count' => 0,
-                    'batch_created_at' => '2026-12-31 09:00:00',
-                ],
-            ],
-            'companies' => [
-                array_merge(leadRadarBuildCompanyPayload('blind-co', 'sales-20261231', ['sales-20261231']), [
-                    'sort_priority' => 400,
-                ]),
-            ],
-        ])
-        ->assertOk()
-        ->assertJsonPath('code', 0);
-
-    $this->getJson('/api/public/radar/mic-radar')
-        ->assertOk()
-        ->assertJsonCount(1, 'data.batches')
-        ->assertJsonPath('data.batches.0.batch_key', 'sales-20261231')
-        ->assertJsonPath('data.batches.0.company_count', 1)
-        ->assertJsonPath('data.meta.total_batches', 1)
-        ->assertJsonPath('data.kpis.total_companies', 3)
-        ->assertJsonPath('data.companies.0.lead_key', 'blind-co')
-        ->assertJsonPath('data.companies.0.primary_batch_key', 'sales-20261231')
-        ->assertJsonPath('data.companies.0.batch_keys', ['sales-20261231'])
-        ->assertJsonPath('data.companies.1.primary_batch_key', null)
-        ->assertJsonPath('data.companies.1.batch_keys', []);
+    expect(DB::table('lead_radar_companies')->where('lead_key', 'pre-legacy')->value('first_formal_date'))
+        ->toBeNull()
+        ->and(DB::table('lead_radar_companies')->where('lead_key', 'pre-sales')->value('first_formal_date'))
+        ->toBe('2026-12-31');
 });
 
-it('同步接口与状态更新接口对非法参数返回 422', function () {
+it('公开接口、同步接口与状态更新接口对非法参数返回 422', function () {
+    // 公开接口非法 mode / date
+    $this->getJson('/api/public/radar/mic-radar?mode=invalid')
+        ->assertStatus(422);
+
+    $this->getJson('/api/public/radar/mic-radar?mode=day&date=2026/12/31')
+        ->assertStatus(422);
+
     $admin = leadRadarCreateAdmin();
     $token1 = auth('api')->login($admin);
 
@@ -500,7 +705,7 @@ it('同步接口与状态更新接口对非法参数返回 422', function () {
  *
  * @return void
  * @author zhouxufeng <zxf@netsun.com>
- * @date 2026/12/30
+ * @date 2026/12/31
  */
 function leadRadarCreateSchema(): void
 {
@@ -537,6 +742,7 @@ function leadRadarCreateSchema(): void
         base_path('database/migrations/2026_12_30_100000_create_lead_radar_batches_table.php'),
         base_path('database/migrations/2026_12_30_100010_create_lead_radar_companies_table.php'),
         base_path('database/migrations/2026_12_30_100020_create_lead_radar_pending_table.php'),
+        base_path('database/migrations/2026_12_31_120000_add_first_formal_date_to_lead_radar_companies_table.php'),
     ];
 
     foreach ($migrations as $migrationFile) {

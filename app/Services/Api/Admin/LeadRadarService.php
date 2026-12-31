@@ -160,13 +160,21 @@ class LeadRadarService
     {
         $createdCount = 0;
         $updatedCount = 0;
+        $activeSalesBatchKeys = $this->resolveActiveSalesBatchKeys($source);
+        $todayBeijing = Carbon::now('Asia/Shanghai')->toDateString();
 
         foreach ($companyInputs as $companyInput) {
             $leadKey = (string) $companyInput['lead_key'];
+            $primaryBatchKey = (string) $companyInput['primary_batch_key'];
             $incomingBatchKeys = array_values(array_unique(array_map(
                 static fn ($batchKey): string => (string) $batchKey,
                 $companyInput['batch_keys'],
             )));
+            $hasIncomingSalesBatch = $this->containsSalesBatch(
+                $primaryBatchKey,
+                $incomingBatchKeys,
+                $activeSalesBatchKeys,
+            );
 
             $evidenceAttributes = [
                 'sub_id' => $companyInput['sub_id'] ?? null,
@@ -211,7 +219,8 @@ class LeadRadarService
                 LeadRadarCompany::query()->create(array_merge($evidenceAttributes, [
                     'source' => $source,
                     'lead_key' => $leadKey,
-                    'primary_batch_key' => (string) $companyInput['primary_batch_key'],
+                    'primary_batch_key' => $primaryBatchKey,
+                    'first_formal_date' => $hasIncomingSalesBatch ? $todayBeijing : null,
                     'batch_keys_json' => $incomingBatchKeys,
                     'call_status' => LeadRadarCompany::STATUS_NEW,
                     'status_updated_by' => null,
@@ -227,16 +236,78 @@ class LeadRadarService
                     $incomingBatchKeys,
                 )));
 
-                // 仅更新线索字段与关联批次集合，严禁覆盖既有 call_status / status_updated_by / status_updated_at
-                $existingCompany->fill(array_merge($evidenceAttributes, [
+                // 仅更新线索字段与关联批次集合，严禁覆盖既有 call_status / status_updated_by / status_updated_at；
+                // first_formal_date 仅在首次进入有效正式获客（sales）批次时按北京时间一次性冻结，后续重同步或跨日重复永不覆盖。
+                $updateAttributes = array_merge($evidenceAttributes, [
                     'batch_keys_json' => $mergedBatchKeys,
-                ]));
+                ]);
+                if ($existingCompany->first_formal_date === null && $hasIncomingSalesBatch) {
+                    $updateAttributes['first_formal_date'] = $todayBeijing;
+                }
+
+                $existingCompany->fill($updateAttributes);
                 $existingCompany->save();
                 $updatedCount++;
             }
         }
 
         return [$createdCount, $updatedCount];
+    }
+
+    /**
+     * 查询指定雷达源当前所有有效（未撤回）的正式获客批次键集合。
+     *
+     * @param string $source
+     * @return array<string, true>
+     * @author zhouxufeng <zxf@netsun.com>
+     * @date 2026/12/31
+     */
+    private function resolveActiveSalesBatchKeys(string $source): array
+    {
+        $batchKeys = LeadRadarBatch::query()
+            ->where('source', $source)
+            ->where('mode', LeadRadarBatch::MODE_SALES)
+            ->where('is_withdrawn', false)
+            ->pluck('batch_key')
+            ->all();
+
+        $keySet = [];
+        foreach ($batchKeys as $batchKey) {
+            $normalizedKey = (string) $batchKey;
+            if ($normalizedKey !== '') {
+                $keySet[$normalizedKey] = true;
+            }
+        }
+
+        return $keySet;
+    }
+
+    /**
+     * 判断本次同步的企业批次集合中是否包含至少一个有效正式获客批次。
+     *
+     * @param string $primaryBatchKey
+     * @param array<int, string> $incomingBatchKeys
+     * @param array<string, true> $activeSalesBatchKeys
+     * @return bool
+     * @author zhouxufeng <zxf@netsun.com>
+     * @date 2026/12/31
+     */
+    private function containsSalesBatch(
+        string $primaryBatchKey,
+        array $incomingBatchKeys,
+        array $activeSalesBatchKeys,
+    ): bool {
+        if (isset($activeSalesBatchKeys[$primaryBatchKey])) {
+            return true;
+        }
+
+        foreach ($incomingBatchKeys as $batchKey) {
+            if (isset($activeSalesBatchKeys[$batchKey])) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**

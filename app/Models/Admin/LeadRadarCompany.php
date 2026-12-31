@@ -37,6 +37,7 @@ class LeadRadarCompany extends Model
         'source',
         'lead_key',
         'primary_batch_key',
+        'first_formal_date',
         'batch_keys_json',
         'sub_id',
         'company_name',
@@ -76,6 +77,7 @@ class LeadRadarCompany extends Model
 
     /** @var array<string, string> */
     protected $casts = [
+        'first_formal_date' => 'date:Y-m-d',
         'batch_keys_json' => 'array',
         'hold_for_contact' => 'boolean',
         'has_attention' => 'boolean',
