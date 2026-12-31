@@ -31,9 +31,9 @@ class PublicRadarService
                 ->where('source', $sourceKey)
                 ->get();
 
-            $withdrawnKeys = $this->extractWithdrawnBatchKeys($batchModels);
+            $excludedBatchKeys = $this->extractPublicExcludedBatchKeys($batchModels);
             $activeBatches = $batchModels->filter(
-                static fn (LeadRadarBatch $batch): bool => ! $batch->is_withdrawn
+                static fn (LeadRadarBatch $batch): bool => ! $batch->is_withdrawn && ! $batch->isPrivate()
             )->values();
             $publicBatchKeys = $this->extractPublicBatchKeys(
                 $batchModels->filter(
@@ -42,8 +42,15 @@ class PublicRadarService
             );
 
             $visibleCompanies = $this->filterVisibleCompanies(
-                LeadRadarCompany::query()->where('source', $sourceKey)->get(),
-                $withdrawnKeys,
+                LeadRadarCompany::query()
+                    ->where('source', $sourceKey)
+                    ->where(static function ($query): void {
+                        $query->whereNull('visibility')
+                            ->orWhere('visibility', '!=', LeadRadarCompany::VISIBILITY_PRIVATE);
+                    })
+                    ->get(),
+                $excludedBatchKeys,
+                false,
             );
 
             $dailySummary = $this->buildDailySummaries($visibleCompanies, $publicBatchKeys);
@@ -141,22 +148,38 @@ class PublicRadarService
             ->orderByDesc('id')
             ->get();
 
-        $withdrawnKeys = $this->extractWithdrawnBatchKeys($allBatchModels);
+        $excludedBatchKeys = $includeOwnerFields
+            ? $this->extractWithdrawnBatchKeys($allBatchModels)
+            : $this->extractPublicExcludedBatchKeys($allBatchModels);
         $activeBatchModels = $allBatchModels->filter(
             static fn (LeadRadarBatch $batch): bool => ! $batch->is_withdrawn
+                && ($includeOwnerFields || ! $batch->isPrivate())
         )->values();
-        $publicBatchModels = $allBatchModels->filter(
-            static fn (LeadRadarBatch $batch): bool => $batch->isPublicBatch()
+        $salesBatchModels = $allBatchModels->filter(
+            static fn (LeadRadarBatch $batch): bool => $includeOwnerFields
+                ? $batch->isOwnerSalesBatch()
+                : $batch->isPublicBatch()
         )->values();
-        $publicBatchKeys = $this->extractPublicBatchKeys($publicBatchModels);
+        $publicBatchKeys = $this->extractPublicBatchKeys($salesBatchModels);
 
-        $allCompanyModels = LeadRadarCompany::query()
+        $companyQuery = LeadRadarCompany::query()
             ->where('source', $source)
             ->orderByDesc('sort_priority')
-            ->orderBy('id')
-            ->get();
+            ->orderBy('id');
+        if (! $includeOwnerFields) {
+            $companyQuery->where(static function ($query): void {
+                $query->whereNull('visibility')
+                    ->orWhere('visibility', '!=', LeadRadarCompany::VISIBILITY_PRIVATE);
+            });
+        }
 
-        $visibleCompanies = $this->filterVisibleCompanies($allCompanyModels, $withdrawnKeys);
+        $allCompanyModels = $companyQuery->get();
+
+        $visibleCompanies = $this->filterVisibleCompanies(
+            $allCompanyModels,
+            $excludedBatchKeys,
+            $includeOwnerFields,
+        );
         $dailySummary = $this->buildDailySummaries($visibleCompanies, $publicBatchKeys);
         $latestFormalDate = $dailySummary['latest_date'];
 
@@ -234,7 +257,7 @@ class PublicRadarService
 
         $formattedBatches = [];
         $publicBatchByKey = [];
-        foreach ($publicBatchModels as $batchModel) {
+        foreach ($salesBatchModels as $batchModel) {
             $batchItem = $this->formatBatch(
                 $batchModel,
                 $companyCountByBatch[$batchModel->batch_key] ?? 0,
@@ -251,7 +274,7 @@ class PublicRadarService
             $normalizedBatchKey,
             $normalizedMode,
             $activeDate,
-            $publicBatchModels,
+            $salesBatchModels,
             $publicBatchKeys,
             $filteredCompanies,
         );
@@ -495,6 +518,26 @@ class PublicRadarService
     }
 
     /**
+     * 提取面向公开视图必须排除的批次键集合（包含已撤回与私有隔离批次）。
+     *
+     * @param Collection<int, LeadRadarBatch> $batchModels
+     * @return array<string, true>
+     * @author zhouxufeng <zxf@netsun.com>
+     * @date 2026/12/31
+     */
+    private function extractPublicExcludedBatchKeys(Collection $batchModels): array
+    {
+        $excluded = [];
+        foreach ($batchModels as $batchModel) {
+            if ($batchModel->is_withdrawn || $batchModel->isPrivate()) {
+                $excluded[$batchModel->batch_key] = true;
+            }
+        }
+
+        return $excluded;
+    }
+
+    /**
      * 提取公开可展示的正式获客批次键集合。
      *
      * @param Collection<int, LeadRadarBatch> $publicBatchModels
@@ -513,18 +556,26 @@ class PublicRadarService
     }
 
     /**
-     * 过滤掉全部关联批次均已撤回的企业，仅保留至少归属一个有效批次的可见企业。
+     * 过滤掉全部关联批次均已排除的企业，公开视角同时严格排除私有企业。
      *
      * @param Collection<int, LeadRadarCompany> $companyModels
-     * @param array<string, true> $withdrawnKeys
+     * @param array<string, true> $excludedBatchKeys
+     * @param bool $includePrivate
      * @return Collection<int, LeadRadarCompany>
      * @author zhouxufeng <zxf@netsun.com>
-     * @date 2026/12/30
+     * @date 2026/12/31
      */
-    private function filterVisibleCompanies(Collection $companyModels, array $withdrawnKeys): Collection
-    {
-        return $companyModels->filter(function (LeadRadarCompany $companyModel) use ($withdrawnKeys): bool {
-            $activeKeys = $this->resolveActiveCompanyBatchKeys($companyModel, $withdrawnKeys);
+    private function filterVisibleCompanies(
+        Collection $companyModels,
+        array $excludedBatchKeys,
+        bool $includePrivate = false,
+    ): Collection {
+        return $companyModels->filter(function (LeadRadarCompany $companyModel) use ($excludedBatchKeys, $includePrivate): bool {
+            if (! $includePrivate && $companyModel->isPrivate()) {
+                return false;
+            }
+
+            $activeKeys = $this->resolveActiveCompanyBatchKeys($companyModel, $excludedBatchKeys);
 
             return count($activeKeys) > 0;
         })->values();
@@ -793,6 +844,8 @@ class PublicRadarService
             'id' => (int) $batchModel->id,
             'source' => (string) $batchModel->source,
             'batch_key' => (string) $batchModel->batch_key,
+            'task_id' => $batchModel->task_id,
+            'visibility' => (string) ($batchModel->visibility ?? LeadRadarBatch::VISIBILITY_PUBLIC),
             'title' => (string) $batchModel->title,
             'origin_source' => (string) $batchModel->origin_source,
             'mode' => (string) $batchModel->mode,
@@ -802,6 +855,7 @@ class PublicRadarService
             'contactable_count' => (int) $batchModel->contactable_count,
             'hold_count' => (int) $batchModel->hold_count,
             'shortfall_count' => (int) $batchModel->shortfall_count,
+            'shortfall_reason' => $batchModel->shortfall_reason,
             'budget_used' => $batchModel->budget_used,
             'budget_limit' => $batchModel->budget_limit,
             'reasons' => $batchModel->reasons_json ?? [],

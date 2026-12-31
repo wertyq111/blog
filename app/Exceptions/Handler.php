@@ -16,6 +16,11 @@ class Handler extends ExceptionHandler
         'current_password',
         'password',
         'password_confirmation',
+        'api_key',
+        'new_api_key',
+        'service_token',
+        'admin_token',
+        'sync_token',
     ];
 
     /**
@@ -23,6 +28,13 @@ class Handler extends ExceptionHandler
      */
     public function register(): void
     {
+        $this->renderable(function (RadarServiceException $exception) {
+            return response()->json([
+                'message' => $exception->getMessage(),
+                'data' => $exception->detail,
+            ], $exception->statusCode);
+        });
+
         $this->reportable(function (Throwable $e) {
             //
         });

@@ -3,8 +3,10 @@
 namespace App\Http\Requests\Api\Admin;
 
 use App\Http\Requests\Api\FormRequest;
+use App\Models\Admin\LeadRadarBatch;
 use App\Models\Admin\LeadRadarCompany;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\Validator;
 
 class LeadRadarRequest extends FormRequest
 {
@@ -43,9 +45,24 @@ class LeadRadarRequest extends FormRequest
             ],
             'add' => [
                 'source' => ['required', 'string', 'max:32', Rule::in($enabledSources)],
+                'task_id' => ['nullable', 'string', 'max:120'],
+                'chunk_index' => ['nullable', 'integer', 'min:0'],
+                'chunks_total' => ['nullable', 'integer', 'min:1'],
+                'usage' => ['nullable', 'array'],
+                'shortfall_reason' => ['nullable', 'string', 'max:1000'],
+                'visibility' => ['nullable', 'string', Rule::in([
+                    LeadRadarBatch::VISIBILITY_PRIVATE,
+                    LeadRadarBatch::VISIBILITY_PUBLIC,
+                ])],
 
                 'batches' => ['nullable', 'array'],
                 'batches.*.batch_key' => ['required', 'string', 'max:64'],
+                'batches.*.task_id' => ['nullable', 'string', 'max:120'],
+                'batches.*.visibility' => ['sometimes', 'string', Rule::in([
+                    LeadRadarBatch::VISIBILITY_PRIVATE,
+                    LeadRadarBatch::VISIBILITY_PUBLIC,
+                ])],
+                'batches.*.shortfall_reason' => ['nullable', 'string', 'max:1000'],
                 'batches.*.title' => ['required', 'string', 'max:191'],
                 'batches.*.origin_source' => ['required', 'string', 'max:64'],
                 'batches.*.mode' => ['required', 'string', 'max:32'],
@@ -144,6 +161,29 @@ class LeadRadarRequest extends FormRequest
             ],
             default => [],
         };
+    }
+
+    /**
+     * 补充校验分片序号与总分片数的合法关系。
+     *
+     * @param Validator $validator
+     * @return void
+     * @author zhouxufeng <zxf@netsun.com>
+     * @date 2026/12/31
+     */
+    public function withValidator(Validator $validator): void
+    {
+        $validator->after(function (Validator $validator): void {
+            if ($this->actionMethod() !== 'add') {
+                return;
+            }
+
+            $chunkIndex = $this->input('chunk_index');
+            $chunksTotal = $this->input('chunks_total');
+            if ($chunkIndex !== null && $chunksTotal !== null && (int) $chunkIndex >= (int) $chunksTotal) {
+                $validator->errors()->add('chunk_index', '分片序号必须小于总分片数');
+            }
+        });
     }
 
     /**

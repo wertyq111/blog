@@ -12,6 +12,9 @@ class LeadRadarCompany extends Model
     public const STATUS_RECHECK = 'recheck';
     public const STATUS_INVALID = 'invalid';
 
+    public const VISIBILITY_PUBLIC = 'public';
+    public const VISIBILITY_PRIVATE = 'private';
+
     /** @var array<int, string> */
     public const CALL_STATUSES = [
         self::STATUS_NEW,
@@ -37,6 +40,7 @@ class LeadRadarCompany extends Model
         'source',
         'lead_key',
         'primary_batch_key',
+        'visibility',
         'first_formal_date',
         'batch_keys_json',
         'sub_id',
@@ -90,6 +94,18 @@ class LeadRadarCompany extends Model
         'status_updated_by' => 'integer',
         'status_updated_at' => 'datetime',
     ];
+
+    /**
+     * 判断企业线索是否处于私有隔离状态。
+     *
+     * @return bool
+     * @author zhouxufeng <zxf@netsun.com>
+     * @date 2026/12/31
+     */
+    public function isPrivate(): bool
+    {
+        return ($this->visibility ?? self::VISIBILITY_PUBLIC) === self::VISIBILITY_PRIVATE;
+    }
 
     /**
      * 统一按应用时区格式化序列化日期字符串。

@@ -5,18 +5,19 @@ namespace App\Services\Api\Admin;
 use App\Models\Admin\LeadRadarBatch;
 use App\Models\Admin\LeadRadarCompany;
 use App\Models\Admin\LeadRadarPending;
+use App\Models\Admin\LeadRadarTask;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
 
 class LeadRadarService
 {
     /**
-     * 在事务内幂等同步批次、跨批去重企业、待核实候选池与撤回隐藏标记（严禁覆盖既有外呼状态）。
+     * 在事务内幂等同步批次、跨批去重企业、待核实候选池与撤回隐藏标记（严禁覆盖既有外呼状态与已公开企业数据）。
      *
      * @param array $payload
      * @return array
      * @author zhouxufeng <zxf@netsun.com>
-     * @date 2026/12/30
+     * @date 2026/12/31
      */
     public function sync(array $payload): array
     {
@@ -26,19 +27,70 @@ class LeadRadarService
         $pendingInputs = $payload['pending'] ?? [];
         $withdrawBatchKeys = $payload['withdraw_batches'] ?? [];
 
+        $taskId = isset($payload['task_id']) && trim((string) $payload['task_id']) !== ''
+            ? trim((string) $payload['task_id'])
+            : null;
+        $chunkIndex = array_key_exists('chunk_index', $payload) && $payload['chunk_index'] !== null
+            ? (int) $payload['chunk_index']
+            : null;
+        $chunksTotal = array_key_exists('chunks_total', $payload) && $payload['chunks_total'] !== null
+            ? (int) $payload['chunks_total']
+            : null;
+        $usageSummary = is_array($payload['usage'] ?? null) ? $payload['usage'] : null;
+        $shortfallReason = isset($payload['shortfall_reason']) && trim((string) $payload['shortfall_reason']) !== ''
+            ? trim((string) $payload['shortfall_reason'])
+            : null;
+        $explicitVisibility = isset($payload['visibility']) && in_array($payload['visibility'], [
+            LeadRadarBatch::VISIBILITY_PRIVATE,
+            LeadRadarBatch::VISIBILITY_PUBLIC,
+        ], true) ? (string) $payload['visibility'] : null;
+
         return DB::transaction(function () use (
             $source,
             $batchInputs,
             $companyInputs,
             $pendingInputs,
             $withdrawBatchKeys,
+            $taskId,
+            $chunkIndex,
+            $chunksTotal,
+            $usageSummary,
+            $shortfallReason,
+            $explicitVisibility,
         ): array {
-            $batchesUpserted = $this->upsertBatches($source, $batchInputs);
-            $batchesWithdrawn = $this->withdrawBatches($source, $withdrawBatchKeys);
-            [$companiesCreated, $companiesUpdated] = $this->upsertCompanies($source, $companyInputs);
-            $pendingUpserted = $this->upsertPending($source, $pendingInputs);
+            $taskModel = $taskId !== null
+                ? LeadRadarTask::query()->where('task_id', $taskId)->first()
+                : null;
 
-            return [
+            $effectiveVisibility = $this->resolveEffectiveVisibility($taskId, $taskModel, $explicitVisibility);
+
+            $batchesUpserted = $this->upsertBatches(
+                $source,
+                $batchInputs,
+                $taskId,
+                $effectiveVisibility,
+                $shortfallReason,
+                $chunkIndex,
+                $chunksTotal,
+            );
+            $batchesWithdrawn = $this->withdrawBatches($source, $withdrawBatchKeys);
+            [$companiesCreated, $companiesUpdated] = $this->upsertCompanies(
+                $source,
+                $companyInputs,
+                $effectiveVisibility,
+            );
+            $pendingUpserted = $this->upsertPending($source, $pendingInputs, $effectiveVisibility);
+
+            $chunkTracking = $this->trackTaskChunkConfirmation(
+                $taskId,
+                $taskModel,
+                $chunkIndex,
+                $chunksTotal,
+                $usageSummary,
+                $shortfallReason,
+            );
+
+            $summary = [
                 'source' => $source,
                 'batches_upserted' => $batchesUpserted,
                 'batches_withdrawn' => $batchesWithdrawn,
@@ -46,7 +98,14 @@ class LeadRadarService
                 'companies_updated' => $companiesUpdated,
                 'companies_upserted' => $companiesCreated + $companiesUpdated,
                 'pending_upserted' => $pendingUpserted,
+                'visibility' => $effectiveVisibility,
             ];
+
+            if ($taskId !== null) {
+                $summary = array_merge($summary, $chunkTracking);
+            }
+
+            return $summary;
         });
     }
 
@@ -75,24 +134,86 @@ class LeadRadarService
     }
 
     /**
-     * 幂等写入或更新获客批次元数据。
+     * 解析本次同步的有效可见范围（携带 task_id 的新任务默认保持 private，避免未确认前流入公开雷达）。
+     *
+     * @param string|null $taskId
+     * @param LeadRadarTask|null $taskModel
+     * @param string|null $explicitVisibility
+     * @return string
+     * @author zhouxufeng <zxf@netsun.com>
+     * @date 2026/12/31
+     */
+    private function resolveEffectiveVisibility(
+        ?string $taskId,
+        ?LeadRadarTask $taskModel,
+        ?string $explicitVisibility,
+    ): string {
+        if ($explicitVisibility !== null) {
+            return $explicitVisibility;
+        }
+
+        if ($taskId !== null) {
+            return (string) ($taskModel?->visibility ?: config('radar.default_new_task_visibility', LeadRadarBatch::VISIBILITY_PRIVATE));
+        }
+
+        return LeadRadarBatch::VISIBILITY_PUBLIC;
+    }
+
+    /**
+     * 幂等写入或更新获客批次元数据（保留私有隔离标记与分片确认状态）。
      *
      * @param string $source
      * @param array<int, array> $batchInputs
+     * @param string|null $taskId
+     * @param string $effectiveVisibility
+     * @param string|null $shortfallReason
+     * @param int|null $chunkIndex
+     * @param int|null $chunksTotal
      * @return int
      * @author zhouxufeng <zxf@netsun.com>
-     * @date 2026/12/30
+     * @date 2026/12/31
      */
-    private function upsertBatches(string $source, array $batchInputs): int
-    {
+    private function upsertBatches(
+        string $source,
+        array $batchInputs,
+        ?string $taskId,
+        string $effectiveVisibility,
+        ?string $shortfallReason,
+        ?int $chunkIndex,
+        ?int $chunksTotal,
+    ): int {
         $upsertedCount = 0;
 
         foreach ($batchInputs as $batchInput) {
             $batchKey = (string) $batchInput['batch_key'];
+            $existingBatch = LeadRadarBatch::query()
+                ->where('source', $source)
+                ->where('batch_key', $batchKey)
+                ->first();
+
+            $batchTaskId = isset($batchInput['task_id']) && trim((string) $batchInput['task_id']) !== ''
+                ? trim((string) $batchInput['task_id'])
+                : $taskId;
+            $batchVisibility = isset($batchInput['visibility']) && in_array($batchInput['visibility'], [
+                LeadRadarBatch::VISIBILITY_PRIVATE,
+                LeadRadarBatch::VISIBILITY_PUBLIC,
+            ], true)
+                ? (string) $batchInput['visibility']
+                : ($existingBatch !== null && ! $existingBatch->isPrivate() && $effectiveVisibility === LeadRadarBatch::VISIBILITY_PRIVATE
+                    ? LeadRadarBatch::VISIBILITY_PUBLIC
+                    : $effectiveVisibility);
+
+            $ackedChunks = $this->mergeChunkAckList(
+                is_array($existingBatch?->sync_chunks_acked_json) ? $existingBatch->sync_chunks_acked_json : [],
+                $chunkIndex,
+            );
+
             $attributes = [
+                'task_id' => $batchTaskId ?? $existingBatch?->task_id,
                 'title' => (string) $batchInput['title'],
                 'origin_source' => (string) $batchInput['origin_source'],
                 'mode' => (string) $batchInput['mode'],
+                'visibility' => $batchVisibility,
                 'budget_used' => $batchInput['budget_used'] ?? null,
                 'budget_limit' => $batchInput['budget_limit'] ?? null,
                 'reasons_json' => $batchInput['reasons'] ?? null,
@@ -102,6 +223,17 @@ class LeadRadarService
                     ? Carbon::parse((string) $batchInput['batch_created_at'])->setTimezone(config('app.timezone'))
                     : null,
             ];
+
+            $resolvedShortfallReason = $batchInput['shortfall_reason'] ?? $shortfallReason;
+            if ($resolvedShortfallReason !== null) {
+                $attributes['shortfall_reason'] = (string) $resolvedShortfallReason;
+            }
+            if ($chunksTotal !== null) {
+                $attributes['sync_chunks_total'] = $chunksTotal;
+            }
+            if ($ackedChunks !== []) {
+                $attributes['sync_chunks_acked_json'] = $ackedChunks;
+            }
 
             foreach (['target_count', 'delivered_count', 'contactable_count', 'hold_count', 'shortfall_count'] as $counterField) {
                 if (array_key_exists($counterField, $batchInput)) {
@@ -148,15 +280,16 @@ class LeadRadarService
     }
 
     /**
-     * 幂等写入或更新企业线索（已存在企业保留首次批次与外呼跟进状态，仅合并批次集合并刷新线索字段）。
+     * 幂等写入或更新企业线索（已存在企业保留首次批次与外呼跟进状态；私有任务重遇既有公开企业时严禁覆盖公开字段）。
      *
      * @param string $source
      * @param array<int, array> $companyInputs
+     * @param string $effectiveVisibility
      * @return array{0: int, 1: int}
      * @author zhouxufeng <zxf@netsun.com>
-     * @date 2026/12/30
+     * @date 2026/12/31
      */
-    private function upsertCompanies(string $source, array $companyInputs): array
+    private function upsertCompanies(string $source, array $companyInputs, string $effectiveVisibility): array
     {
         $createdCount = 0;
         $updatedCount = 0;
@@ -220,6 +353,7 @@ class LeadRadarService
                     'source' => $source,
                     'lead_key' => $leadKey,
                     'primary_batch_key' => $primaryBatchKey,
+                    'visibility' => $effectiveVisibility,
                     'first_formal_date' => $hasIncomingSalesBatch ? $todayBeijing : null,
                     'batch_keys_json' => $incomingBatchKeys,
                     'call_status' => LeadRadarCompany::STATUS_NEW,
@@ -236,10 +370,24 @@ class LeadRadarService
                     $incomingBatchKeys,
                 )));
 
+                // 私有任务重遇既有公开企业时：保持原有公开可见性、外呼状态与所有公开展示/派生搜索字段完全不变，
+                // 仅在 batch_keys_json 中追加关联批次以供岛主后台追溯，杜绝任何私有任务元数据泄露至公开雷达。
+                if (! $existingCompany->isPrivate() && $effectiveVisibility === LeadRadarCompany::VISIBILITY_PRIVATE) {
+                    $existingCompany->batch_keys_json = $mergedBatchKeys;
+                    $existingCompany->timestamps = false;
+                    $existingCompany->save();
+                    $existingCompany->timestamps = true;
+                    $updatedCount++;
+                    continue;
+                }
+
                 // 仅更新线索字段与关联批次集合，严禁覆盖既有 call_status / status_updated_by / status_updated_at；
                 // first_formal_date 仅在首次进入有效正式获客（sales）批次时按北京时间一次性冻结，后续重同步或跨日重复永不覆盖。
                 $updateAttributes = array_merge($evidenceAttributes, [
                     'batch_keys_json' => $mergedBatchKeys,
+                    'visibility' => $effectiveVisibility === LeadRadarCompany::VISIBILITY_PUBLIC
+                        ? LeadRadarCompany::VISIBILITY_PUBLIC
+                        : ($existingCompany->visibility ?? LeadRadarCompany::VISIBILITY_PRIVATE),
                 ]);
                 if ($existingCompany->first_formal_date === null && $hasIncomingSalesBatch) {
                     $updateAttributes['first_formal_date'] = $todayBeijing;
@@ -311,15 +459,16 @@ class LeadRadarService
     }
 
     /**
-     * 幂等写入或更新单批待核实候选池记录。
+     * 幂等写入或更新单批待核实候选池记录（继承批次可见范围隔离）。
      *
      * @param string $source
      * @param array<int, array> $pendingInputs
+     * @param string $effectiveVisibility
      * @return int
      * @author zhouxufeng <zxf@netsun.com>
-     * @date 2026/12/30
+     * @date 2026/12/31
      */
-    private function upsertPending(string $source, array $pendingInputs): int
+    private function upsertPending(string $source, array $pendingInputs, string $effectiveVisibility): int
     {
         $upsertedCount = 0;
 
@@ -331,6 +480,7 @@ class LeadRadarService
                     'sub_id' => (string) $pendingInput['sub_id'],
                 ],
                 [
+                    'visibility' => $effectiveVisibility,
                     'shop_en' => (string) $pendingInput['shop_en'],
                     'shop_url' => $pendingInput['shop_url'] ?? null,
                     'commodity' => $pendingInput['commodity'] ?? null,
@@ -345,5 +495,122 @@ class LeadRadarService
         }
 
         return $upsertedCount;
+    }
+
+    /**
+     * 在批次与任务维度幂等追踪已确认的分片序号，仅当 0..chunks_total-1 全部确认后才将任务标为 synced 并关联 batch_key。
+     *
+     * @param string|null $taskId
+     * @param LeadRadarTask|null $taskModel
+     * @param int|null $chunkIndex
+     * @param int|null $chunksTotal
+     * @param array|null $usageSummary
+     * @param string|null $shortfallReason
+     * @return array
+     * @author zhouxufeng <zxf@netsun.com>
+     * @date 2026/12/31
+     */
+    private function trackTaskChunkConfirmation(
+        ?string $taskId,
+        ?LeadRadarTask $taskModel,
+        ?int $chunkIndex,
+        ?int $chunksTotal,
+        ?array $usageSummary,
+        ?string $shortfallReason,
+    ): array {
+        if ($taskId === null) {
+            return [];
+        }
+
+        $effectiveChunkIndex = $chunkIndex ?? 0;
+        $effectiveChunksTotal = $chunksTotal ?? 1;
+
+        $linkedBatches = LeadRadarBatch::query()
+            ->where('task_id', $taskId)
+            ->orderByDesc('id')
+            ->get();
+
+        $mergedBatchAcked = [];
+        foreach ($linkedBatches as $batchModel) {
+            $batchAcked = $this->mergeChunkAckList(
+                is_array($batchModel->sync_chunks_acked_json) ? $batchModel->sync_chunks_acked_json : [],
+                $effectiveChunkIndex,
+            );
+            $batchModel->sync_chunks_total = $effectiveChunksTotal;
+            $batchModel->sync_chunks_acked_json = $batchAcked;
+            if ($shortfallReason !== null) {
+                $batchModel->shortfall_reason = $shortfallReason;
+            }
+            $batchModel->save();
+            $mergedBatchAcked = array_values(array_unique(array_merge($mergedBatchAcked, $batchAcked)));
+        }
+
+        $existingTaskAcked = is_array($taskModel?->sync_chunks_acked_json)
+            ? $taskModel->sync_chunks_acked_json
+            : [];
+        $ackedChunks = $this->mergeChunkAckList(
+            array_merge($existingTaskAcked, $mergedBatchAcked),
+            $effectiveChunkIndex,
+        );
+
+        $allChunksAcked = $effectiveChunksTotal > 0 && $ackedChunks === range(0, $effectiveChunksTotal - 1);
+        $resolvedBatchKey = $linkedBatches->first()?->batch_key;
+
+        if ($taskModel !== null) {
+            $taskModel->sync_chunks_total = $effectiveChunksTotal;
+            $taskModel->sync_chunks_acked_json = $ackedChunks;
+
+            if ($usageSummary !== null) {
+                $taskModel->usage_summary_json = $usageSummary;
+            }
+            if ($shortfallReason !== null) {
+                $taskModel->shortfall_reason = $shortfallReason;
+            }
+
+            if ($allChunksAcked) {
+                $taskModel->sync_status = LeadRadarTask::SYNC_SYNCED;
+                if ($resolvedBatchKey !== null && $resolvedBatchKey !== '') {
+                    $taskModel->batch_key = (string) $resolvedBatchKey;
+                }
+                if ($taskModel->synced_at === null) {
+                    $taskModel->synced_at = Carbon::now();
+                }
+            } elseif ($taskModel->sync_status !== LeadRadarTask::SYNC_SYNCED) {
+                $taskModel->sync_status = LeadRadarTask::SYNC_SYNCING;
+            }
+
+            $taskModel->save();
+        }
+
+        return [
+            'task_id' => $taskId,
+            'chunk_index' => $effectiveChunkIndex,
+            'chunks_total' => $effectiveChunksTotal,
+            'acked_chunks' => $ackedChunks,
+            'all_chunks_acked' => $allChunksAcked,
+            'sync_status' => $allChunksAcked ? LeadRadarTask::SYNC_SYNCED : LeadRadarTask::SYNC_SYNCING,
+            'batch_key' => $allChunksAcked ? $resolvedBatchKey : null,
+        ];
+    }
+
+    /**
+     * 合并并升序去重已确认同步的分片序号数组。
+     *
+     * @param array $existing
+     * @param int|null $incomingChunkIndex
+     * @return array<int, int>
+     * @author zhouxufeng <zxf@netsun.com>
+     * @date 2026/12/31
+     */
+    private function mergeChunkAckList(array $existing, ?int $incomingChunkIndex): array
+    {
+        $normalized = array_map('intval', $existing);
+        if ($incomingChunkIndex !== null && $incomingChunkIndex >= 0) {
+            $normalized[] = $incomingChunkIndex;
+        }
+        $unique = array_values(array_unique($normalized));
+        sort($unique);
+
+        return $unique;
     }
 }

@@ -34,6 +34,9 @@ use App\Http\Controllers\Api\Admin\PomoTaskController;
 use App\Http\Controllers\Api\Admin\PomoSettingController;
 use App\Http\Controllers\Api\Admin\PomoStatsController;
 use App\Http\Controllers\Api\Admin\LeadRadarController;
+use App\Http\Controllers\Api\Admin\RadarAccountController;
+use App\Http\Controllers\Api\Admin\RadarTaskController;
+use App\Http\Controllers\Api\Admin\RadarUsageController;
 use App\Http\Controllers\Api\Admin\ProductImageExtractorController;
 use App\Models\Admin\PomoTask;
 use App\Http\Controllers\Api\Admin\DashboardController;
@@ -169,6 +172,11 @@ Route::name('api')->group(function () {
             Route::get('sources', 'sources')->name('sources');
             Route::get('{source}', 'show')->where('source', '[a-z0-9-]+')->name('show');
         });
+
+    // 获客结果同步专用入口（允许专用 RADAR_SYNC_TOKEN 或获授权后台 JWT，不走全局 auth:api）
+    Route::post('radar/sync', [LeadRadarController::class, 'add'])
+        ->middleware('radar.sync.auth')
+        ->name('radar.add');
 
     // 后台功能组 - 登录后才能访问的接口 - 验证 token 后会刷新 token 前端需要从响应 Header 中找到新的 token 进行替换
     Route::middleware('auth:api')->middleware('refresh.token')->group(function () {
@@ -810,13 +818,110 @@ Route::name('api')->group(function () {
             ->name('radar.')
             ->group(function () {
                 // 岛主管理视角：查看批次明细、预算调度与待核实候选池
-                Route::get('{source}', 'info')->where('source', '[a-z0-9-]+')->name('info');
-                // 批量幂等同步批次、企业线索与待核实候选池
-                Route::post('sync', 'add')->name('add');
+                Route::get('{source}', 'info')
+                    ->where('source', '[a-z0-9-]+')
+                    ->middleware('radar.permission:radar:view')
+                    ->name('info');
                 // 更新单家企业权威外呼状态
-                Route::put('companies/{id}', 'edit')->whereNumber('id')->name('edit');
+                Route::put('companies/{id}', 'edit')
+                    ->whereNumber('id')
+                    ->middleware('radar.permission:radar:task,radar:control')
+                    ->name('edit');
             });
         /** 获客雷达接口结束 */
+
+        /** 智能获客中心接口开始 */
+        Route::prefix('radar-admin')
+            ->name('radar-admin.')
+            ->group(function () {
+                // 概览与能力声明
+                Route::get('overview', [RadarTaskController::class, 'overview'])
+                    ->middleware('radar.permission:radar:view')
+                    ->name('overview');
+                Route::get('capabilities', [RadarTaskController::class, 'capabilities'])
+                    ->middleware('radar.permission:radar:view')
+                    ->name('capabilities');
+
+                // 自然语言需求解析
+                Route::post('parse', [RadarTaskController::class, 'parse'])
+                    ->middleware('radar.permission:radar:task')
+                    ->name('parse');
+
+                // 任务生命周期、事件流与授权报告下载
+                Route::get('tasks', [RadarTaskController::class, 'index'])
+                    ->middleware('radar.permission:radar:view')
+                    ->name('tasks.index');
+                Route::post('tasks', [RadarTaskController::class, 'add'])
+                    ->middleware('radar.permission:radar:task')
+                    ->name('tasks.add');
+                Route::get('tasks/{taskId}', [RadarTaskController::class, 'info'])
+                    ->where('taskId', '[A-Za-z0-9._-]+')
+                    ->middleware('radar.permission:radar:view')
+                    ->name('tasks.info');
+                Route::get('tasks/{taskId}/events', [RadarTaskController::class, 'events'])
+                    ->where('taskId', '[A-Za-z0-9._-]+')
+                    ->middleware('radar.permission:radar:view')
+                    ->name('tasks.events');
+                Route::post('tasks/{taskId}/pause', [RadarTaskController::class, 'pause'])
+                    ->where('taskId', '[A-Za-z0-9._-]+')
+                    ->middleware('radar.permission:radar:control')
+                    ->name('tasks.pause');
+                Route::post('tasks/{taskId}/resume', [RadarTaskController::class, 'resume'])
+                    ->where('taskId', '[A-Za-z0-9._-]+')
+                    ->middleware('radar.permission:radar:control')
+                    ->name('tasks.resume');
+                Route::post('tasks/{taskId}/cancel', [RadarTaskController::class, 'cancel'])
+                    ->where('taskId', '[A-Za-z0-9._-]+')
+                    ->middleware('radar.permission:radar:control')
+                    ->name('tasks.cancel');
+                Route::post('tasks/{taskId}/sync', [RadarTaskController::class, 'sync'])
+                    ->where('taskId', '[A-Za-z0-9._-]+')
+                    ->middleware('radar.permission:radar:control')
+                    ->name('tasks.sync');
+                Route::get('tasks/{taskId}/report', [RadarTaskController::class, 'report'])
+                    ->where('taskId', '[A-Za-z0-9._-]+')
+                    ->middleware('radar.permission:radar:report')
+                    ->name('tasks.report');
+
+                // 服务商账户与密钥管理（严格仅限 radar:keys）
+                Route::get('accounts', [RadarAccountController::class, 'index'])
+                    ->middleware('radar.permission:radar:keys')
+                    ->name('accounts.index');
+                Route::post('accounts', [RadarAccountController::class, 'add'])
+                    ->middleware('radar.permission:radar:keys')
+                    ->name('accounts.add');
+                Route::put('accounts/{accountId}', [RadarAccountController::class, 'edit'])
+                    ->where('accountId', '[A-Za-z0-9._-]+')
+                    ->middleware('radar.permission:radar:keys')
+                    ->name('accounts.edit');
+                Route::post('accounts/{accountId}/verify', [RadarAccountController::class, 'verify'])
+                    ->where('accountId', '[A-Za-z0-9._-]+')
+                    ->middleware('radar.permission:radar:keys')
+                    ->name('accounts.verify');
+                Route::post('accounts/{accountId}/rotate', [RadarAccountController::class, 'rotate'])
+                    ->where('accountId', '[A-Za-z0-9._-]+')
+                    ->middleware('radar.permission:radar:keys')
+                    ->name('accounts.rotate');
+
+                // 费用归属与限额设置（查看允许获客视角，切换修改严格仅限 radar:keys）
+                Route::get('settings/billing', [RadarAccountController::class, 'billingInfo'])
+                    ->middleware('radar.permission:radar:view,radar:task,radar:settings,radar:keys')
+                    ->name('settings.billing.info');
+                Route::put('settings/billing', [RadarAccountController::class, 'billingEdit'])
+                    ->middleware('radar.permission:radar:keys')
+                    ->name('settings.billing.edit');
+
+                // 用量与成本账本
+                Route::get('usage', [RadarUsageController::class, 'index'])
+                    ->middleware('radar.permission:radar:usage')
+                    ->name('usage.index');
+
+                // 操作审计日志（严格仅限 radar:keys）
+                Route::get('audit-logs', [RadarAccountController::class, 'auditLogs'])
+                    ->middleware('radar.permission:radar:keys')
+                    ->name('audit-logs.index');
+            });
+        /** 智能获客中心接口结束 */
     });
     //});
 

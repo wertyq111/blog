@@ -72,6 +72,8 @@ class Kernel extends HttpKernel
         'renew.token' => AuthenticateAndRenew::class,
         'refresh.token' => JwtRefreshToken::class,
         'filter.process' => FilterProcess::class,
+        'radar.permission' => \App\Http\Middleware\RadarPermission::class,
+        'radar.sync.auth' => \App\Http\Middleware\AuthenticateRadarSync::class,
     ];
 
     /**

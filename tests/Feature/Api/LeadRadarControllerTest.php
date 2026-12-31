@@ -743,6 +743,8 @@ function leadRadarCreateSchema(): void
         base_path('database/migrations/2026_12_30_100010_create_lead_radar_companies_table.php'),
         base_path('database/migrations/2026_12_30_100020_create_lead_radar_pending_table.php'),
         base_path('database/migrations/2026_12_31_120000_add_first_formal_date_to_lead_radar_companies_table.php'),
+        base_path('database/migrations/2026_12_31_140000_create_lead_radar_tasks_table.php'),
+        base_path('database/migrations/2026_12_31_140040_add_task_isolation_columns_to_lead_radar_tables.php'),
     ];
 
     foreach ($migrations as $migrationFile) {

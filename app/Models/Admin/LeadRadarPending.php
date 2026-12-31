@@ -7,6 +7,9 @@ use Illuminate\Database\Eloquent\Model;
 
 class LeadRadarPending extends Model
 {
+    public const VISIBILITY_PUBLIC = 'public';
+    public const VISIBILITY_PRIVATE = 'private';
+
     /** @var string */
     protected $table = 'lead_radar_pending';
 
@@ -14,6 +17,7 @@ class LeadRadarPending extends Model
     protected $fillable = [
         'source',
         'batch_key',
+        'visibility',
         'sub_id',
         'shop_en',
         'shop_url',
