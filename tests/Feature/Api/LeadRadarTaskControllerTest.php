@@ -801,3 +801,61 @@ function radarTaskCreateUserWithPermissions(string $username, string $roleCode, 
 
     return $user;
 }
+
+it('离线复核隔离可见范围、保留原店历史、重复同步不重置外呼和重试日期', function () {
+    $operator = radarTaskCreateUserWithPermissions('reviewer', 'reviewer', ['radar:view', 'radar:task', 'radar:report']);
+    Http::fake([
+        '*/v1/reviews' => Http::response(['task_id' => 'REV-123456', 'status' => 'queued'], 202),
+        '*/v1/snapshots/testa' => Http::response([
+            'batch' => 'testa', 'metrics' => ['net' => 1, 'searches' => 0], 'rows' => [['shop' => 'shop1']],
+        ]),
+    ]);
+    $this->getJson('/api/radar-admin/snapshots')->assertJsonPath('code', 401);
+    $this->withHeader('Authorization', 'Bearer '.auth('api')->login($operator));
+    $service = app(\App\Services\Api\Admin\LeadRadarService::class);
+    $batch = fn ($key) => ['batch_key' => $key, 'title' => $key, 'origin_source' => 'mic', 'mode' => 'sales',
+        'summary' => ['run_id' => $key, 'v37_goal_mode' => 'broad_market', 'v37_strict_counting' => true]];
+    $source = ['source' => 'mic-radar'];
+    foreach (['testa' => 'private', 'testb' => 'public'] as $key => $visibility) {
+        $service->sync($source + ['visibility' => $visibility, 'batches' => [$batch($key)], 'pending' => [[
+            'batch_key' => $key, 'sub_id' => 'shop1', 'shop_en' => 'Shop', 'reason' => '原待核', 'retry_date' => '2027-01-30',
+        ]]]);
+    }
+    // 历史找回批次：同可见范围可溯源的纳入 supplement_batches，跨可见范围的严格排除
+    $service->sync($source + ['visibility' => 'private', 'batches' => [[
+        'batch_key' => 'rec-priv', 'title' => 'rec-priv', 'origin_source' => 'mic', 'mode' => 'sales',
+        'summary' => ['run_id' => 'rec-priv', 'v37_goal_mode' => 'broad_market', 'v37_strict_counting' => true,
+            'pending_review' => ['source_runs' => ['testa']]],
+    ]]]);
+    $service->sync($source + ['visibility' => 'public', 'batches' => [[
+        'batch_key' => 'rec-pub-leak', 'title' => 'rec-pub-leak', 'origin_source' => 'mic', 'mode' => 'sales',
+        'summary' => ['run_id' => 'rec-pub-leak', 'v37_goal_mode' => 'broad_market', 'v37_strict_counting' => true,
+            'pending_review' => ['source_runs' => ['testa', 'testb']]],
+    ]]]);
+    $this->getJson('/api/radar-admin/snapshots')->assertJsonCount(4, 'data.batches');
+    $input = ['task_id' => 'REV-123456', 'mode' => 'pending_review'];
+    $this->postJson('/api/radar-admin/reviews', $input + ['source_batches' => ['testa', 'testb']])->assertJsonPath('code', 422);
+    $input['source_batches'] = ['testa'];
+    $this->postJson('/api/radar-admin/reviews', $input + ['visibility' => 'public'])->assertJsonPath('code', 422);
+    $this->postJson('/api/radar-admin/reviews', $input + ['supplement_batches' => ['rec-pub-leak']])->assertJsonPath('code', 422);
+    $this->postJson('/api/radar-admin/reviews', $input)->assertJsonPath('data.visibility', 'private');
+    Http::assertSent(fn (HttpClientRequest $request) => $request->data() == ($input + ['supplement_batches' => ['rec-priv']]));
+    $company = ['lead_key' => 'lead', 'company_name' => 'Shop', 'match_tier' => 'B', 'sub_id' => 'shop1',
+        'primary_batch_key' => 'REV-123456', 'batch_keys' => ['REV-123456'], 'hold_for_contact' => false,
+        'has_attention' => false, 'sort_priority' => 1, 'phones' => [['number' => 'test']]] +
+        array_fill_keys(['tier_label', 'member_level', 'member_display', 'member_filter_tag', 'commodity',
+            'role_type', 'roles_label', 'recommend_product', 'chain_label', 'tel_pitch', 'wx_pitch', 'search_text'], 'test');
+    $sync = $source + ['task_id' => 'REV-123456', 'batches' => [$batch('REV-123456')], 'companies' => [$company]];
+    $service->sync($sync);
+    DB::table('lead_radar_companies')->update(['call_status' => 'called']);
+    $service->sync($sync);
+    $service->sync($source + ['visibility' => 'private', 'pending' => [[
+        'batch_key' => 'testa', 'sub_id' => 'shop1', 'shop_en' => 'Shop', 'retry_date' => '2027-01-30',
+    ]]]);
+    $this->assertDatabaseCount('lead_radar_companies', 1);
+    $this->assertDatabaseHas('lead_radar_companies', ['call_status' => 'called']);
+    $this->assertDatabaseHas('lead_radar_pending', ['batch_key' => 'testa', 'reason' => '已转正 · 原待核', 'retry_date' => null]);
+    $this->assertDatabaseHas('lead_radar_pending', ['batch_key' => 'testb', 'reason' => '原待核']);
+    $this->getJson('/api/radar-admin/snapshots/testa')->assertJsonPath('data.rows.0.promoted', true)
+        ->assertJsonMissingPath('data.metrics.searches')->assertJsonMissingPath('data.unit_cost');
+});

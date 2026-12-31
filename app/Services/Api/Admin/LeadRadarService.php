@@ -80,6 +80,17 @@ class LeadRadarService
                 $effectiveVisibility,
             );
             $pendingUpserted = $this->upsertPending($source, $pendingInputs, $effectiveVisibility);
+            if ($taskModel?->mode === 'pending_review') {
+                $shops = collect($companyInputs)->filter(fn ($row) => ! empty($row['sub_id'])
+                    && ! $row['hold_for_contact'] && $row['match_tier'] !== 'C'
+                    && $row['primary_batch_key'] === $taskId && ! empty($row['phones']))->pluck('sub_id');
+                LeadRadarPending::query()->where('source', $source)->where('visibility', $effectiveVisibility)
+                    ->whereIn('sub_id', $shops)->unresolved()->lockForUpdate()->get()
+                    ->each(fn ($row) => $row->update([
+                        'retry_date' => null,
+                        'reason' => mb_substr('已转正 · '.($row->reason ?? '原店复核通过'), 0, 500),
+                    ]));
+            }
 
             $chunkTracking = $this->trackTaskChunkConfirmation(
                 $taskId,
@@ -473,6 +484,12 @@ class LeadRadarService
         $upsertedCount = 0;
 
         foreach ($pendingInputs as $pendingInput) {
+            $previous = LeadRadarPending::query()->where('source', $source)
+                ->where('batch_key', $pendingInput['batch_key'])->where('sub_id', $pendingInput['sub_id'])
+                ->lockForUpdate()->first();
+            if (str_starts_with((string) $previous?->reason, '已转正')) {
+                continue;
+            }
             LeadRadarPending::query()->updateOrCreate(
                 [
                     'source' => $source,

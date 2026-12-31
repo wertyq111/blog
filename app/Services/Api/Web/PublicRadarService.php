@@ -247,7 +247,7 @@ class PublicRadarService
         }
 
         $companyCountByBatch = $this->countCompaniesByBatch($visibleCompanies, $publicBatchKeys);
-        $pendingCountByBatch = LeadRadarPending::query()
+        $pendingCountByBatch = LeadRadarPending::query()->unresolved()
             ->where('source', $source)
             ->selectRaw('batch_key, COUNT(*) as aggregate')
             ->groupBy('batch_key')
@@ -344,7 +344,7 @@ class PublicRadarService
             return [];
         }
 
-        return LeadRadarPending::query()
+        return LeadRadarPending::query()->unresolved()
             ->where('source', $source)
             ->whereIn('batch_key', $targetBatchKeys)
             ->orderBy('id')

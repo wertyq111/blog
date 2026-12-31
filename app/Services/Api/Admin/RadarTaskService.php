@@ -21,6 +21,8 @@ class RadarTaskService
     private const REMOTE_CREATE_FIELDS = [
         'source',
         'mode',
+        'source_batches',
+        'supplement_batches',
         'material',
         'product',
         'category27',
@@ -67,6 +69,145 @@ class RadarTaskService
         private readonly RadarAuthorizationService $authorizationService,
         private readonly RadarUsageService $usageService,
     ) {
+    }
+
+    /**
+     * 列出可定位到原始快照的正式批次，已转正的保留历史但不计入待查。
+     *
+     * @return array
+     * @author zhouxufeng <zxf@netsun.com>
+     * @date 2027/01/01
+     */
+    public function snapshots(): array
+    {
+        $counts = LeadRadarPending::query()->where('source', 'mic-radar')->unresolved()
+            ->selectRaw('batch_key, COUNT(*) AS total')->groupBy('batch_key')->pluck('total', 'batch_key');
+        $batches = [];
+        foreach (LeadRadarBatch::query()->where('source', 'mic-radar')->where('mode', LeadRadarBatch::MODE_SALES)
+            ->where('is_withdrawn', false)->orderByDesc('id')->get() as $batch) {
+            $meta = $batch->summary_json ?? [];
+            if (($meta['run_id'] ?? null) !== $batch->batch_key) {
+                continue;
+            }
+            $batches[] = [
+                'key' => $batch->batch_key,
+                'visibility' => $batch->visibility,
+                'pending' => (int) ($counts[$batch->batch_key] ?? 0),
+                'reviewable' => ! empty($meta['v37_strict_counting']) && ($meta['v37_goal_mode'] ?? '') === 'broad_market'
+                    && empty($meta['pending_review']),
+            ];
+        }
+
+        return ['batches' => $batches];
+    }
+
+    /**
+     * 查询单批证据。仅在用量明细完整、同币种且有正式新增时计算估算单价。
+     *
+     * @param string $batchKey
+     * @param User $actor
+     * @return array
+     * @author zhouxufeng <zxf@netsun.com>
+     * @date 2027/01/01
+     */
+    public function snapshot(string $batchKey, User $actor): array
+    {
+        $batch = LeadRadarBatch::query()->where('source', 'mic-radar')->where('batch_key', $batchKey)
+            ->where('mode', LeadRadarBatch::MODE_SALES)->where('is_withdrawn', false)->first();
+        if (! $batch || ($batch->summary_json['run_id'] ?? null) !== $batchKey) {
+            throw new RadarServiceException('没有可用的正式快照', 404);
+        }
+        $data = $this->radarClient->snapshot($batchKey);
+        $resolved = LeadRadarPending::query()->where('source', $batch->source)->where('batch_key', $batchKey)
+            ->where('reason', 'like', '已转正%')->pluck('sub_id')->flip();
+        foreach ($data['rows'] as $index => $row) {
+            $data['rows'][$index]['promoted'] = $resolved->has($row['shop']);
+        }
+        if (! $this->authorizationService->hasPermission($actor, RadarAuthorizationService::PERM_USAGE)) {
+            unset($data['metrics']['searches']);
+
+            return $data;
+        }
+
+        $data['unit_cost'] = null;
+        $net = (int) ($data['metrics']['net'] ?? 0);
+        $searches = $data['metrics']['searches'] ?? null;
+        if ($batch->task_id && $net > 0 && is_int($searches)) {
+            $usage = LeadRadarUsage::query()->where('task_id', $batch->task_id)->get();
+            if ($usage->isNotEmpty() && $usage->pluck('cost_currency')->unique()->count() === 1
+                && $usage->every(fn ($row) => $row->estimated_cost !== null && $row->cost_currency)
+                && $usage->where('provider', 'tavily')->sum('request_count') >= $searches) {
+                $data['unit_cost'] = round($usage->sum('estimated_cost') / $net, 6).' '.$usage->first()->cost_currency;
+            }
+        }
+
+        return $data;
+    }
+
+    /**
+     * 使用原批次可见性及既有任务审计、幂等和同步机制，禁止混合不同公开范围。
+     *
+     * @param array $validated
+     * @param User $actor
+     * @param Request $request
+     * @return array
+     * @author zhouxufeng <zxf@netsun.com>
+     * @date 2027/01/01
+     */
+    public function review(array $validated, User $actor, Request $request): array
+    {
+        $keys = array_values($validated['source_batches']);
+        sort($keys, SORT_STRING);
+        $selected = collect($this->snapshots()['batches'])->whereInStrict('key', $keys);
+        $preview = $validated['mode'] === 'snapshot_replay';
+        if ($selected->count() !== count($keys) || $selected->pluck('visibility')->unique()->count() !== 1
+            || ($preview ? count($keys) !== 1 : $selected->contains('reviewable', false))) {
+            throw new RadarServiceException('请选同一公开范围的有效批次，回放仅限单批，复核仅限原广谱批次', 422);
+        }
+
+        $visibility = (string) $selected->first()['visibility'];
+        $payload = [
+            'mode' => $validated['mode'], 'task_id' => $validated['task_id'], 'source_batches' => $keys,
+            'visibility' => $visibility, 'source' => 'mic', 'target' => 1,
+            'search_provider' => 'free', 'max_searches' => 0, 'decision_mode' => 'program',
+        ];
+        if (! $preview) {
+            $payload['supplement_batches'] = $this->resolveReviewSupplementBatches($keys, $visibility);
+        }
+
+        return $this->createTask($payload, $actor, $request);
+    }
+
+    /**
+     * 筛选同一可见范围内且可追溯到所选原批次的历史找回批次，供 113 限定读取补证。
+     *
+     * @param array<int, string> $sourceKeys
+     * @param string $visibility
+     * @return array<int, string>
+     * @author zhouxufeng <zxf@netsun.com>
+     * @date 2027/01/01
+     */
+    private function resolveReviewSupplementBatches(array $sourceKeys, string $visibility): array
+    {
+        $sourceSet = array_flip($sourceKeys);
+        $allowed = [];
+        foreach (LeadRadarBatch::query()->where('source', 'mic-radar')->where('mode', LeadRadarBatch::MODE_SALES)
+            ->where('is_withdrawn', false)->where('visibility', $visibility)->get() as $batch) {
+            $meta = $batch->summary_json ?? [];
+            $runs = $meta['pending_review']['source_runs'] ?? null;
+            if (! is_array($runs) || ($meta['run_id'] ?? null) !== $batch->batch_key) {
+                continue;
+            }
+            foreach ($runs as $runKey) {
+                if (is_string($runKey) && isset($sourceSet[$runKey])) {
+                    $allowed[] = $batch->batch_key;
+                    break;
+                }
+            }
+        }
+        sort($allowed, SORT_STRING);
+
+        return array_values(array_unique($allowed));
     }
 
     /**
@@ -126,7 +267,7 @@ class RadarTaskService
 
         $pendingCount = $activeSalesBatchKeys === []
             ? 0
-            : LeadRadarPending::query()->whereIn('batch_key', $activeSalesBatchKeys)->count();
+            : LeadRadarPending::query()->unresolved()->whereIn('batch_key', $activeSalesBatchKeys)->count();
 
         $activeTasksCount = LeadRadarTask::query()
             ->whereIn('status', LeadRadarTask::ACTIVE_STATUSES)

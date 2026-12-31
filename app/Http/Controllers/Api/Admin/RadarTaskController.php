@@ -53,6 +53,46 @@ class RadarTaskController extends Controller
     }
 
     /**
+     * 列出可供管理员复查的正式批次。
+     *
+     * @return JsonResponse
+     * @author zhouxufeng <zxf@netsun.com>
+     * @date 2027/01/01
+     */
+    public function snapshots(): JsonResponse
+    {
+        return response()->json($this->radarTaskService->snapshots());
+    }
+
+    /**
+     * 读取该批次按企业区分的核实证据和统计。
+     *
+     * @param string $batchKey
+     * @return JsonResponse
+     * @author zhouxufeng <zxf@netsun.com>
+     * @date 2027/01/01
+     */
+    public function snapshot(string $batchKey): JsonResponse
+    {
+        return response()->json($this->radarTaskService->snapshot($batchKey, auth('api')->user()));
+    }
+
+    /**
+     * 以源批次权限提交离线回放或复核转正任务。
+     *
+     * @param RadarTaskRequest $request
+     * @return BaseResource
+     * @author zhouxufeng <zxf@netsun.com>
+     * @date 2027/01/01
+     */
+    public function review(RadarTaskRequest $request): BaseResource
+    {
+        $result = $this->radarTaskService->review($request->validated(), auth('api')->user(), $request);
+
+        return $this->resource($result['task']);
+    }
+
+    /**
      * 解析自然语言获客需求为可编辑草稿（不直接创建执行任务）。
      *
      * @param RadarTaskRequest $request

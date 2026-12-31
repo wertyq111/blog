@@ -842,6 +842,17 @@ Route::name('api')->group(function () {
                     ->middleware('radar.permission:radar:view')
                     ->name('capabilities');
 
+                Route::get('snapshots', [RadarTaskController::class, 'snapshots'])
+                    ->middleware('radar.permission:radar:report')
+                    ->name('snapshots.index');
+                Route::get('snapshots/{batchKey}', [RadarTaskController::class, 'snapshot'])
+                    ->where('batchKey', '[A-Za-z0-9_-]+')
+                    ->middleware('radar.permission:radar:report')
+                    ->name('snapshots.info');
+                Route::post('reviews', [RadarTaskController::class, 'review'])
+                    ->middleware(['radar.permission:radar:task', 'radar.permission:radar:report'])
+                    ->name('reviews.add');
+
                 // 自然语言需求解析
                 Route::post('parse', [RadarTaskController::class, 'parse'])
                     ->middleware('radar.permission:radar:task')

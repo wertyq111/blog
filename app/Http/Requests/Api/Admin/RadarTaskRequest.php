@@ -45,7 +45,7 @@ class RadarTaskRequest extends FormRequest
     ];
 
     /**
-     * 校验智能获客任务参数，限制 Tavily 账户仅在建单时指定。
+     * 分别校验获客及零检索复核参数，限制 Tavily 账户仅在建单时指定。
      *
      * @return array
      * @author zhouxufeng <zxf@netsun.com>
@@ -69,10 +69,20 @@ class RadarTaskRequest extends FormRequest
             'parse' => [
                 'query' => ['required', 'string', 'min:1', 'max:1000'],
             ],
+            'review' => [
+                'task_id' => ['required', 'string', 'regex:/^REV-[A-Za-z0-9_-]{6,70}$/D'],
+                'mode' => ['required', Rule::in(['snapshot_replay', 'pending_review'])],
+                'source_batches' => ['required', 'array', 'min:1', 'max:100'],
+                'source_batches.*' => ['required', 'distinct', 'regex:/^[A-Za-z0-9_-]{1,80}$/D'],
+                'supplement_batches' => ['missing'],
+                'visibility' => ['missing'],
+                'max_searches' => ['missing'],
+                'account_owner' => ['missing'],
+            ],
             'add' => [
                 'task_id' => ['nullable', 'string', 'max:120', 'regex:/^[A-Za-z0-9._-]+$/'],
                 'source' => ['nullable', 'string', Rule::in(['mic', 'mic-radar'])],
-                'mode' => ['required', 'string', 'max:32'],
+                'mode' => ['required', 'string', 'max:32', Rule::notIn(['snapshot_replay', 'pending_review'])],
                 'material' => ['nullable', 'string', 'max:255'],
                 'product' => ['nullable', 'string', 'max:255'],
                 'category27' => ['nullable', 'string', 'max:128'],

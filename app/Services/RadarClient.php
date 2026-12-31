@@ -96,7 +96,23 @@ class RadarClient
     }
 
     /**
-     * 向 113 幂等提交获客执行任务（区分 202 新建与 200 幂等重放）。
+     * 读取指定正式批次的证据和统计，使用普通服务令牌。
+     *
+     * @param string $batchKey
+     * @return array
+     * @author zhouxufeng <zxf@netsun.com>
+     * @date 2027/01/01
+     */
+    public function snapshot(string $batchKey): array
+    {
+        $url = $this->buildUrl('/v1/snapshots/'.rawurlencode($batchKey));
+        $client = $this->makeRequest($this->requireServiceToken(), $this->timeout());
+
+        return $this->decodeJsonResponse($this->send('GET', $client, $url));
+    }
+
+    /**
+     * 向 113 幂等提交获客或隔离复核任务（区分 202 新建与 200 幂等重放）。
      *
      * @param array $payload
      * @return array{status: int, task: array, idempotent_replay: bool}
@@ -105,7 +121,11 @@ class RadarClient
      */
     public function createTask(array $payload): array
     {
-        $url = $this->buildUrl('/v1/tasks');
+        $review = isset($payload['source_batches']);
+        $url = $this->buildUrl($review ? '/v1/reviews' : '/v1/tasks');
+        if ($review) {
+            $payload = array_intersect_key($payload, array_flip(['mode', 'task_id', 'source_batches', 'supplement_batches']));
+        }
         $client = $this->makeRequest($this->requireServiceToken(), $this->timeout());
         $response = $this->send('POST', $client, $url, $payload);
         $data = $this->decodeJsonResponse($response);

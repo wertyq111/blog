@@ -3,6 +3,7 @@
 namespace App\Models\Admin;
 
 use DateTimeInterface;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 
 class LeadRadarPending extends Model
@@ -33,6 +34,19 @@ class LeadRadarPending extends Model
     protected $casts = [
         'checked_urls_json' => 'array',
     ];
+
+    /**
+     * 排除已经转正的历史待查记录，保留原因为空的记录。
+     *
+     * @param Builder $query
+     * @return Builder
+     * @author zhouxufeng <zxf@netsun.com>
+     * @date 2027/01/01
+     */
+    public function scopeUnresolved(Builder $query): Builder
+    {
+        return $query->where(fn ($pending) => $pending->whereNull('reason')->orWhere('reason', 'not like', '已转正%'));
+    }
 
     /**
      * 统一按应用时区格式化序列化日期字符串。
