@@ -27,9 +27,7 @@ class WorkDailyLogController extends Controller
 
     /** 本机 Gemini(agy) CLI 可选模型 */
     private const LOCAL_AGY_MODELS = [
-        'local-agy/gemini-3.1-pro-high',
-        'local-agy/gemini-3.7-flash-high',
-        'local-agy/gemini-3.8-flash-high',
+        'local-agy/gemini-4-argon-high',
     ];
 
     /** 本机 Claude CLI 可选模型 */
@@ -1295,8 +1293,19 @@ class WorkDailyLogController extends Controller
         return array_values(array_unique(array_filter(array_merge($models, self::LOCAL_AGY_MODELS))));
     }
 
+    /**
+     * 按 Claude CLI 桥接配置公开或移除本机 Claude 模型。
+     * @param array $models
+     * @return array
+     * @author Codex
+     * @date 2026/11/16
+     */
     private function withLocalClaudeModel(array $models): array
     {
+        if (!$this->resolveLocalClaudeBridgeUrl()) {
+            return array_values(array_filter($models, fn ($model) => !$this->isLocalClaudeModel($model)));
+        }
+
         return array_values(array_unique(array_filter(array_merge($models, self::LOCAL_CLAUDE_MODELS))));
     }
 

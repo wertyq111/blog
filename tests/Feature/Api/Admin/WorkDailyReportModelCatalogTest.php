@@ -13,16 +13,16 @@ function workDailyReportModelCatalog(): array
     return $method->invoke($controller, 'github-copilot/gpt-5.2-codex');
 }
 
-it('报表模型列表提供三个本机 CLI 各自的可选模型', function () {
-    // OpenClaw 已下线，模型下拉只靠本机 CLI 桥支撑，缺任何一项前端子菜单就少一个可选项
-    config(['services.openclaw.gateway_url' => null]);
+it('报表模型列表提供已配置的本机 CLI 模型', function () {
+    config([
+        'services.openclaw.gateway_url' => null,
+        'services.local_claude.bridge_url' => 'http://claude-bridge.test',
+    ]);
 
     expect(workDailyReportModelCatalog())->toContain(
         'local-codex/gpt-6-sol',
         'local-codex/gpt-6-astra',
-        'local-agy/gemini-3.1-pro-high',
-        'local-agy/gemini-3.7-flash-high',
-        'local-agy/gemini-3.8-flash-high',
+        'local-agy/gemini-4-argon-high',
         'local-claude/claude-opus-4-6',
         'local-claude/claude-opus-4-8',
         'local-claude/claude-opus-5',
@@ -49,4 +49,16 @@ it('报表模型列表不再暴露走 CLI 默认模型的通用入口', function
         ->not->toContain('local-codex/codex-cli')
         ->not->toContain('local-agy/agy-cli')
         ->not->toContain('local-claude/claude-cli');
+});
+
+it('未配置 Claude 桥接时隐藏本机 Claude 模型', function () {
+    config([
+        'services.openclaw.gateway_url' => null,
+        'services.local_claude.bridge_url' => null,
+    ]);
+
+    $models = workDailyReportModelCatalog();
+
+    expect($models)->toContain('local-codex/gpt-6-sol', 'local-agy/gemini-4-argon-high');
+    expect(array_filter($models, fn ($model) => str_starts_with($model, 'local-claude/')))->toBe([]);
 });
