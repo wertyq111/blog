@@ -22,6 +22,7 @@ use App\Http\Controllers\Api\MiniProgram\ImageController;
 use App\Http\Controllers\Api\Admin\ServerPathController;
 use App\Http\Controllers\Api\Admin\InitModelController;
 use App\Http\Controllers\Api\Admin\PlatformScriptController;
+use App\Http\Controllers\Api\Admin\FormatConvertController;
 use App\Http\Controllers\Api\Admin\WorkDailyLogController;
 use App\Http\Controllers\Api\Admin\WorkDailyImageController;
 use App\Http\Controllers\Api\Admin\WorkDailyTagController;
@@ -391,6 +392,11 @@ Route::name('api')->group(function () {
                 // 平台脚本执行记录详情
                 Route::get('{platformScriptRun}', 'info')->name('info');
             });
+
+        // 格式转换远程拉取原始内容
+        Route::post('format-convert/fetch-url', [FormatConvertController::class, 'fetchUrl'])
+            ->name('format-convert.fetch-url')
+            ->middleware('throttle:20,1,format-convert');
 
         Route::controller(ProductImageExtractorController::class)
             ->prefix('design')
