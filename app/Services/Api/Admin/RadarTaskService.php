@@ -30,6 +30,7 @@ class RadarTaskService
         'region',
         'target',
         'search_provider',
+        'tavily_account_id',
         'max_searches',
         'decision_mode',
         'account_owner',

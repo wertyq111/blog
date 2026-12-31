@@ -45,11 +45,11 @@ class RadarTaskRequest extends FormRequest
     ];
 
     /**
-     * 获取智能获客任务相关接口的字段校验规则。
+     * 校验智能获客任务参数，限制 Tavily 账户仅在建单时指定。
      *
      * @return array
      * @author zhouxufeng <zxf@netsun.com>
-     * @date 2026/12/31
+     * @date 2027/01/01
      */
     public function rules(): array
     {
@@ -83,6 +83,12 @@ class RadarTaskRequest extends FormRequest
                 'region.*' => ['required', 'string', 'max:64'],
                 'target' => ['nullable', 'integer', 'min:1', 'max:500'],
                 'search_provider' => ['nullable', 'string', Rule::in(['auto', 'smart', 'tavily', 'serper', 'deepseek', 'free'])],
+                'tavily_account_id' => [
+                    'required_if:search_provider,tavily',
+                    'prohibited_if:search_provider,deepseek,serper,free',
+                    'string',
+                    'regex:/^acc_tavily_(personal|company)_[a-f0-9]{10}$/D',
+                ],
                 'max_searches' => ['nullable', 'integer', 'min:1', 'max:1000'],
                 'decision_mode' => ['nullable', 'string', Rule::in(['program', 'deepseek', 'none'])],
                 'account_owner' => ['nullable', 'string', Rule::in(['personal', 'company'])],
@@ -110,6 +116,7 @@ class RadarTaskRequest extends FormRequest
                 'limit' => ['nullable', 'integer', 'min:1', 'max:500'],
             ],
             'resume' => [
+                'tavily_account_id' => ['missing'],
                 'rebind_same_owner' => ['nullable', 'boolean'],
                 'override_decision_mode' => ['nullable', 'string', Rule::in(['none', 'program'])],
             ],
@@ -157,11 +164,11 @@ class RadarTaskRequest extends FormRequest
     }
 
     /**
-     * 获取字段中文别名。
+     * 获取获客任务和 Tavily 账户字段中文别名。
      *
      * @return array
      * @author zhouxufeng <zxf@netsun.com>
-     * @date 2026/12/31
+     * @date 2027/01/01
      */
     public function attributes(): array
     {
@@ -171,6 +178,7 @@ class RadarTaskRequest extends FormRequest
             'mode' => '获客模式',
             'target' => '目标有效新增数',
             'search_provider' => '检索渠道',
+            'tavily_account_id' => 'Tavily 账户',
             'max_searches' => '最大搜索预算',
             'decision_mode' => '决策模式',
             'account_owner' => '费用归属',

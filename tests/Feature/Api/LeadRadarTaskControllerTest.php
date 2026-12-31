@@ -208,6 +208,18 @@ it('操作员调用自然语言解析与创建任务支持固定模型记录、p
         ->assertOk()
         ->assertJsonPath('code', 422);
 
+    foreach ([
+        ['search_provider' => 'tavily'],
+        ['search_provider' => 'free', 'tavily_account_id' => 'acc_tavily_company_0123456789'],
+        ['search_provider' => 'auto', 'tavily_account_id' => 'invalid'],
+    ] as $invalid) {
+        $this->withHeader('Authorization', 'Bearer ' . auth('api')->login($operator))
+            ->postJson('/api/radar-admin/tasks', ['mode' => 'autonomous'] + $invalid)
+            ->assertOk()
+            ->assertJsonPath('code', 422);
+    }
+    expect(LeadRadarTask::query()->count())->toBe(0);
+
     // 4. 首次创建任务（默认 visibility=private，且自动将 parse 用量关联到 task_id）
     $createPayload = [
         'task_id' => 'MIC-20261231-001',
@@ -217,6 +229,7 @@ it('操作员调用自然语言解析与创建任务支持固定模型记录、p
         'region' => ['江苏', '浙江', '上海'],
         'target' => 30,
         'search_provider' => 'smart',
+        'tavily_account_id' => 'acc_tavily_company_0123456789',
         'max_searches' => 100,
         'decision_mode' => 'deepseek',
         'parse_id' => 'PARSE-20261231-AA11',
@@ -251,6 +264,13 @@ it('操作员调用自然语言解析与创建任务支持固定模型记录、p
         ->assertOk()
         ->assertJsonPath('code', 409);
 
+    $this->withHeader('Authorization', 'Bearer ' . auth('api')->login($operator))
+        ->postJson('/api/radar-admin/tasks', array_merge($createPayload, [
+            'tavily_account_id' => 'acc_tavily_company_9876543210',
+        ]))
+        ->assertOk()
+        ->assertJsonPath('code', 409);
+
     // 校验发往 113 的请求均使用 service_token，而非 admin_token，且不含 visibility 字段
     Http::assertSent(function (HttpClientRequest $request): bool {
         if ($request->url() !== 'http://scout-113.test:3090/v1/tasks') {
@@ -260,6 +280,7 @@ it('操作员调用自然语言解析与创建任务支持固定模型记录、p
 
         return $request->hasHeader('Authorization', 'Bearer svc-token-test-123456')
             && ($body['source'] ?? null) === 'mic'
+            && ($body['tavily_account_id'] ?? null) === 'acc_tavily_company_0123456789'
             && ! array_key_exists('visibility', $body);
     });
 });
