@@ -805,7 +805,7 @@ function radarTaskCreateUserWithPermissions(string $username, string $roleCode, 
 it('离线复核隔离可见范围、保留原店历史、重复同步不重置外呼和重试日期', function () {
     $operator = radarTaskCreateUserWithPermissions('reviewer', 'reviewer', ['radar:view', 'radar:task', 'radar:report']);
     Http::fake([
-        '*/v1/reviews' => Http::response(['task_id' => 'REV-123456', 'status' => 'queued'], 202),
+        '*/v1/reviews' => fn (HttpClientRequest $req) => Http::response(['task_id' => $req['task_id'], 'status' => 'queued'], 202),
         '*/v1/snapshots/testa' => Http::response([
             'batch' => 'testa', 'metrics' => ['net' => 1, 'searches' => 0], 'rows' => [['shop' => 'shop1']],
         ]),
@@ -845,17 +845,44 @@ it('离线复核隔离可见范围、保留原店历史、重复同步不重置�
         'has_attention' => false, 'sort_priority' => 1, 'phones' => [['number' => 'test']]] +
         array_fill_keys(['tier_label', 'member_level', 'member_display', 'member_filter_tag', 'commodity',
             'role_type', 'roles_label', 'recommend_product', 'chain_label', 'tel_pitch', 'wx_pitch', 'search_text'], 'test');
-    $sync = $source + ['task_id' => 'REV-123456', 'batches' => [$batch('REV-123456')], 'companies' => [$company]];
+    $recovery = $batch('REV-123456');
+    $recovery['summary']['pending_review'] = ['source_runs' => ['testa'], 'recovered' => 1];
+    $sync = $source + ['task_id' => 'REV-123456', 'batches' => [$recovery], 'companies' => [$company]];
     $service->sync($sync);
     DB::table('lead_radar_companies')->update(['call_status' => 'called']);
     $service->sync($sync);
     $service->sync($source + ['visibility' => 'private', 'pending' => [[
         'batch_key' => 'testa', 'sub_id' => 'shop1', 'shop_en' => 'Shop', 'retry_date' => '2027-01-30',
     ]]]);
+    // 同号重放必须保留初次选定的补证范围，不能把本次新生成的找回批次作为输入。
+    $this->postJson('/api/radar-admin/reviews', $input)->assertJsonPath('data.visibility', 'private');
+    $this->assertDatabaseCount('lead_radar_tasks', 1);
+    $this->postJson('/api/radar-admin/reviews', ['task_id' => 'REV-'.str_repeat('a', 61)] + $input)
+        ->assertJsonPath('code', 422);
     $this->assertDatabaseCount('lead_radar_companies', 1);
     $this->assertDatabaseHas('lead_radar_companies', ['call_status' => 'called']);
     $this->assertDatabaseHas('lead_radar_pending', ['batch_key' => 'testa', 'reason' => '已转正 · 原待核', 'retry_date' => null]);
     $this->assertDatabaseHas('lead_radar_pending', ['batch_key' => 'testb', 'reason' => '原待核']);
     $this->getJson('/api/radar-admin/snapshots/testa')->assertJsonPath('data.rows.0.promoted', true)
         ->assertJsonMissingPath('data.metrics.searches')->assertJsonMissingPath('data.unit_cost');
+
+    $legacy = $batch('regular');
+    $legacy['summary']['v37_strict_counting'] = false;
+    $service->sync($source + ['visibility' => 'private', 'batches' => [$legacy]]);
+    $this->postJson('/api/radar-admin/reviews', ['source_batches' => ['regular']] + $input)->assertJsonPath('code', 409);
+    $this->postJson('/api/radar-admin/reviews', ['task_id' => 'REV-654321', 'source_batches' => ['regular', 'testa']] + $input)
+        ->assertJsonPath('data.visibility', 'private');
+    $pending = [];
+    $customers = [];
+    foreach (['normal', 'hold', 'peer'] as $shop) {
+        $pending[] = ['batch_key' => 'testa', 'sub_id' => $shop, 'shop_en' => $shop, 'retry_date' => '2027-01-30'];
+        $customers[] = ['sub_id' => $shop, 'lead_key' => $shop, 'batch_keys' => ['regular'], 'primary_batch_key' => 'regular',
+            'hold_for_contact' => $shop === 'hold', 'match_tier' => $shop === 'peer' ? 'C' : 'B'] + $company;
+    }
+    $service->sync($source + ['visibility' => 'private', 'pending' => $pending]);
+    $service->sync($source + ['visibility' => 'private', 'companies' => $customers]);
+    $this->assertDatabaseHas('lead_radar_pending', ['sub_id' => 'normal', 'retry_date' => null]);
+    foreach (['hold', 'peer'] as $shop) {
+        $this->assertDatabaseHas('lead_radar_pending', ['sub_id' => $shop, 'retry_date' => '2027-01-30']);
+    }
 });

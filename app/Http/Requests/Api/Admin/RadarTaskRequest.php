@@ -70,7 +70,7 @@ class RadarTaskRequest extends FormRequest
                 'query' => ['required', 'string', 'min:1', 'max:1000'],
             ],
             'review' => [
-                'task_id' => ['required', 'string', 'regex:/^REV-[A-Za-z0-9_-]{6,70}$/D'],
+                'task_id' => ['required', 'string', 'regex:/^REV-[A-Za-z0-9_-]{6,60}$/D'],
                 'mode' => ['required', Rule::in(['snapshot_replay', 'pending_review'])],
                 'source_batches' => ['required', 'array', 'min:1', 'max:100'],
                 'source_batches.*' => ['required', 'distinct', 'regex:/^[A-Za-z0-9_-]{1,80}$/D'],

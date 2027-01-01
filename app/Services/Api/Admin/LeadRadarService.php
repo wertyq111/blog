@@ -80,17 +80,8 @@ class LeadRadarService
                 $effectiveVisibility,
             );
             $pendingUpserted = $this->upsertPending($source, $pendingInputs, $effectiveVisibility);
-            if ($taskModel?->mode === 'pending_review') {
-                $shops = collect($companyInputs)->filter(fn ($row) => ! empty($row['sub_id'])
-                    && ! $row['hold_for_contact'] && $row['match_tier'] !== 'C'
-                    && $row['primary_batch_key'] === $taskId && ! empty($row['phones']))->pluck('sub_id');
-                LeadRadarPending::query()->where('source', $source)->where('visibility', $effectiveVisibility)
-                    ->whereIn('sub_id', $shops)->unresolved()->lockForUpdate()->get()
-                    ->each(fn ($row) => $row->update([
-                        'retry_date' => null,
-                        'reason' => mb_substr('已转正 · '.($row->reason ?? '原店复核通过'), 0, 500),
-                    ]));
-            }
+            $touchedShops = array_merge(array_column($companyInputs, 'sub_id'), array_column($pendingInputs, 'sub_id'));
+            $this->reconcilePromotions($source, $effectiveVisibility, $touchedShops);
 
             $chunkTracking = $this->trackTaskChunkConfirmation(
                 $taskId,
@@ -411,6 +402,47 @@ class LeadRadarService
         }
 
         return [$createdCount, $updatedCount];
+    }
+
+    /**
+     * 将同范围、已在有效销售批次正式入库的原店移出待查池。保留历史，不把独立同行算作原店。
+     * 调用方在同步或定向补账事务内执行。
+     *
+     * @param string $source
+     * @param string $visibility
+     * @param array<int, string|null> $shops
+     * @return int
+     * @author zhouxufeng <zxf@netsun.com>
+     * @date 2027/01/02
+     */
+    public function reconcilePromotions(string $source, string $visibility, array $shops): int
+    {
+        $shops = array_values(array_unique(array_filter($shops, fn ($shop) => is_string($shop) && trim($shop) !== '')));
+        if ($shops === []) {
+            return 0;
+        }
+        $pending = LeadRadarPending::query()->where('source', $source)->where('visibility', $visibility)
+            ->whereIn('sub_id', $shops)->unresolved()->lockForUpdate()->get();
+        if ($pending->isEmpty()) {
+            return 0;
+        }
+        $active = LeadRadarBatch::query()->where('source', $source)->where('visibility', $visibility)
+            ->where('mode', LeadRadarBatch::MODE_SALES)->where('is_withdrawn', false)->pluck('batch_key')->flip();
+        $resolved = LeadRadarCompany::query()->where('source', $source)->where('visibility', $visibility)
+            ->whereIn('sub_id', $pending->pluck('sub_id'))->whereIn('match_tier', ['A', 'B'])
+            ->where('hold_for_contact', false)->get()
+            ->filter(fn ($company) => ! empty($company->phones_json)
+                && $this->containsSalesBatch($company->primary_batch_key, $company->batch_keys_json ?? [], $active->all()))
+            ->pluck('sub_id')->flip();
+        $count = 0;
+        foreach ($pending as $row) {
+            if ($resolved->has($row->sub_id)) {
+                $row->update(['retry_date' => null, 'reason' => '已转正 · '.($row->reason ?? '原店复核通过')]);
+                $count++;
+            }
+        }
+
+        return $count;
     }
 
     /**

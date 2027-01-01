@@ -93,7 +93,7 @@ class RadarTaskService
                 'key' => $batch->batch_key,
                 'visibility' => $batch->visibility,
                 'pending' => (int) ($counts[$batch->batch_key] ?? 0),
-                'reviewable' => ! empty($meta['v37_strict_counting']) && ($meta['v37_goal_mode'] ?? '') === 'broad_market'
+                'reviewable' => is_bool($meta['v37_strict_counting'] ?? null) && ($meta['v37_goal_mode'] ?? '') === 'broad_market'
                     && empty($meta['pending_review']),
             ];
         }
@@ -172,7 +172,14 @@ class RadarTaskService
             'search_provider' => 'free', 'max_searches' => 0, 'decision_mode' => 'program',
         ];
         if (! $preview) {
-            $payload['supplement_batches'] = $this->resolveReviewSupplementBatches($keys, $visibility);
+            $allowed = $this->resolveReviewSupplementBatches($keys, $visibility);
+            $existing = LeadRadarTask::query()->where('task_id', $validated['task_id'])->first();
+            // 一旦建单，重试只用首次确定的补证集，排除后来新增的找回批次。
+            $frozen = $existing?->params_json['supplement_batches'] ?? $allowed;
+            if (array_diff($frozen, $allowed)) {
+                throw new RadarServiceException('源批次或补证的可见范围已改变，请重新核对', 409);
+            }
+            $payload['supplement_batches'] = $frozen;
         }
 
         return $this->createTask($payload, $actor, $request);
@@ -432,6 +439,9 @@ class RadarTaskService
         $createdLocally = false;
 
         if ($existingTask !== null) {
+            if (isset($remotePayload['source_batches']) && $existingTask->visibility !== $visibility) {
+                throw new RadarServiceException('复核任务可见范围已改变', 409);
+            }
             $existingCanonical = $this->canonicalizeParams(
                 is_array($existingTask->params_json) ? $existingTask->params_json : []
             );
@@ -807,7 +817,9 @@ class RadarTaskService
         if (! empty($remote['run_id'])) {
             $taskModel->run_id = (string) $remote['run_id'];
         }
-        if (! empty($remote['batch_key']) && $taskModel->sync_status === LeadRadarTask::SYNC_SYNCED) {
+        if (! empty($remote['batch_key']) && $taskModel->sync_status === LeadRadarTask::SYNC_SYNCED
+            && $taskModel->mode !== 'snapshot_replay'
+            && ($taskModel->mode !== 'pending_review' || ! empty($remote['effective_new_count']))) {
             $taskModel->batch_key = (string) $remote['batch_key'];
         }
         if (! empty($remote['account_owner'])) {
