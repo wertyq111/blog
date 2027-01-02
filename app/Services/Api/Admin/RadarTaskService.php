@@ -520,19 +520,67 @@ class RadarTaskService
     }
 
     /**
-     * 轮询 113 最新权威任务状态并单调投影至本地副本（终态永不回退为运行态）。
+     * 轮询 113 最新权威任务状态并投影至本地副本，附上本次运行已同步的决策摘要。
      *
      * @param string $taskId
      * @return LeadRadarTask
      * @author zhouxufeng <zxf@netsun.com>
-     * @date 2026/12/31
+     * @date 2027/01/02
      */
     public function pollTask(string $taskId): LeadRadarTask
     {
         $remoteTask = $this->radarClient->getTask($taskId);
         $taskModel = $this->findOrCreateLocalProjection($taskId, $remoteTask);
 
-        return $this->projectRemoteTask($taskModel, $remoteTask);
+        $task = $this->projectRemoteTask($taskModel, $remoteTask);
+        $task->setAttribute('decision_summary', $this->decisionSummary($task));
+
+        return $task;
+    }
+
+    /**
+     * 只提取本任务的选品示例、阶段、选择次数及停止原因，不向详情页传递整份批次快照。
+     *
+     * @param LeadRadarTask $task
+     * @return array<string, mixed>|null
+     * @author zhouxufeng <zxf@netsun.com>
+     * @date 2027/01/02
+     */
+    private function decisionSummary(LeadRadarTask $task): ?array
+    {
+        if ($task->sync_status !== LeadRadarTask::SYNC_SYNCED || ! $task->batch_key || ! $task->run_id) {
+            return null;
+        }
+
+        $batch = LeadRadarBatch::query()
+            ->where('source', $task->source)
+            ->where('task_id', $task->task_id)
+            ->where('batch_key', $task->batch_key)
+            ->where('visibility', $task->visibility)
+            ->where('is_withdrawn', false)
+            ->first(['summary_json', 'reasons_json']);
+        $summary = $batch?->summary_json;
+        if (($summary['run_id'] ?? null) !== $task->run_id) {
+            return null;
+        }
+
+        $agent = $summary['agent'] ?? [];
+        $examples = array_filter($batch->reasons_json ?? [], 'is_string');
+        $stages = array_filter($agent['stages'] ?? [], 'is_string');
+        $choices = [];
+        foreach (['first', 'local', 'hold', 'cn360', 'pay', 'serper_en'] as $action) {
+            $count = $agent['decisions'][$action] ?? null;
+            if (is_int($count) && $count > 0) {
+                $choices[$action] = $count;
+            }
+        }
+
+        return [
+            'examples' => array_slice(array_values($examples), 0, 3),
+            'stages' => array_values(array_intersect($stages, ['plan', 'rotate', 'refill', 'review1', 'review2'])),
+            'choices' => $choices,
+            'stop_reason' => $summary['discovery']['loop_stop_reason'] ?? $summary['discovery']['stop_reason'] ?? null,
+        ];
     }
 
     /**

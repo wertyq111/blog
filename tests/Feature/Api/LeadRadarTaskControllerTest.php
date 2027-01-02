@@ -1,6 +1,7 @@
 <?php
 
 use App\Models\Admin\LeadRadarAuditLog;
+use App\Models\Admin\LeadRadarBatch;
 use App\Models\Admin\LeadRadarTask;
 use App\Models\Admin\LeadRadarTaskEvent;
 use App\Models\Admin\LeadRadarUsage;
@@ -339,6 +340,40 @@ it('创建任务遇到 113 超时保留本地 task_id 行，随后同编号重�
         ->assertJsonPath('data.idempotentReplay', true);
 
     expect(LeadRadarTask::query()->count())->toBe(1);
+});
+
+it('任务详情只展示本次运行的决策统计，不返回原始快照或其他运行的选择', function () {
+    $operator = radarTaskCreateUserWithPermissions('decision_op', 'operator', ['radar:view']);
+    $task = LeadRadarTask::query()->create([
+        'task_id' => 'MIC-DECISIONS', 'run_id' => 'run-1', 'batch_key' => 'batch-1',
+        'source' => 'mic-radar', 'mode' => 'autonomous', 'params_json' => [],
+        'decision_mode' => 'deepseek', 'visibility' => 'private',
+        'status' => 'partial', 'sync_status' => 'synced',
+    ]);
+    $summary = [
+        'run_id' => 'run-1', 'output' => '/private/report',
+        'agent' => ['stages' => ['plan', 'rotate'], 'decisions' => ['first' => 8, 'other' => 7]],
+        'discovery' => ['loop_stop_reason' => 'two_dry_rounds'],
+    ];
+    $batch = LeadRadarBatch::query()->create([
+        'source' => $task->source, 'task_id' => $task->task_id, 'batch_key' => $task->batch_key,
+        'visibility' => 'private', 'mode' => 'sales', 'title' => '测试批次', 'origin_source' => 'mic',
+        'summary_json' => $summary, 'reasons_json' => ['中国制造网 / 化学品 / 聚丙烯：历史有效 4/5'],
+    ]);
+    Http::fake(['http://scout-113.test:3090/v1/tasks/MIC-DECISIONS' => Http::response([
+        'task_id' => $task->task_id, 'run_id' => 'run-1', 'status' => 'partial',
+        'usage' => ['decision' => ['calls' => 2]],
+    ])]);
+    $this->withHeader('Authorization', 'Bearer ' . auth('api')->login($operator));
+    $url = '/api/radar-admin/tasks/MIC-DECISIONS';
+    $this->getJson($url)->assertJsonPath('data.usageSummaryJson.decision.calls', 2)
+        ->assertJsonPath('data.decisionSummary.stages', ['plan', 'rotate'])
+        ->assertJsonPath('data.decisionSummary.choices', ['first' => 8])
+        ->assertJsonPath('data.decisionSummary.stopReason', 'two_dry_rounds')
+        ->assertJsonPath('data.decisionSummary.examples.0', '中国制造网 / 化学品 / 聚丙烯：历史有效 4/5')
+        ->assertDontSee('/private/report', false);
+    $batch->update(['summary_json' => array_merge($summary, ['run_id' => 'different-run'])]);
+    $this->getJson($url)->assertJsonPath('code', 0)->assertJsonPath('data.decisionSummary', null);
 });
 
 it('轮询任务详情与事件严格单调投影：终态永不倒退回 running，事件按序号去重且 last_event_seq 单调递增', function () {
